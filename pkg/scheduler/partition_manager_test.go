@@ -83,7 +83,7 @@ func TestCleanQueues(t *testing.T) {
 	assert.Equal(t, 0, len(p.root.GetCopyOfChildren()))
 }
 
-// Removing the partition marks root for removal: the cleaner must remove the children but never root itself.
+// Removing the partition marks root for removal: the cleaner must remove the children and root without a panic.
 func TestCleanQueuesRemovedPartition(t *testing.T) {
 	p := createPartitionContext(t)
 	// stop the resolver

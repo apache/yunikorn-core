@@ -20,6 +20,7 @@ package webservice
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -151,7 +152,7 @@ func validateQueue(queuePath string) error {
 func validateConf(w http.ResponseWriter, r *http.Request) {
 	writeHeaders(w, r.Method)
 	var result dao.ValidateConfResponse
-	requestBytes, err := io.ReadAll(r.Body)
+	requestBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, common.RequestReadLimit))
 	if err == nil {
 		var conf *configs.SchedulerConfig
 		conf, err = configs.ParseAndValidateConfig(requestBytes)
@@ -166,6 +167,11 @@ func validateConf(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		// filter out body too large errors first
+		if mbe, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			buildJSONErrorResponse(w, mbe.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
 		result.Allowed = false
 		result.Reason = err.Error()
 	}

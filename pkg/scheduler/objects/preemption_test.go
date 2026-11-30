@@ -396,6 +396,16 @@ func TestSortVictimsForPreemption(t *testing.T) {
 			expected: []string{"regularPod", "optedOutPod", "originatorPod", "optedOutOriginatorPod"},
 		},
 		{
+			name: "originator and allow-preempt-self before creation time",
+			input: []*Allocation{
+				newVictim("optedOutPod", false, false, createTime.Add(time.Second)),
+				newVictim("originatorPod", true, true, createTime.Add(2*time.Second)),
+				newVictim("regularPod", true, false, createTime),
+				newVictim("optedOutOriginatorPod", false, true, createTime.Add(3*time.Second)),
+			},
+			expected: []string{"regularPod", "optedOutPod", "originatorPod", "optedOutOriginatorPod"},
+		},
+		{
 			name: "creation time before allocation key",
 			input: []*Allocation{
 				newVictim("alloc-c", true, false, createTime),

@@ -1517,6 +1517,9 @@ func (sq *Queue) sortQueues() []*Queue {
 	if sq.IsLeafQueue() {
 		return nil
 	}
+	// the fair max of each child builds on the fair max of this queue, read it once so all children are compared
+	// using the same values
+	parentFairMax := sq.getFairMaxResource()
 	// Create a list of the queues with pending resources
 	children := sq.GetCopyOfChildren()
 	sortedQueues := make([]queueSortKey, 0, len(children))
@@ -1527,7 +1530,7 @@ func (sq *Queue) sortQueues() []*Queue {
 		}
 		// queue must have pending resources to be considered for scheduling
 		if child.hasPending() {
-			sortedQueues = append(sortedQueues, child.sortKey())
+			sortedQueues = append(sortedQueues, child.sortKey(parentFairMax))
 		}
 	}
 	// give the stable sort a fixed input, longest waiting first
@@ -1622,6 +1625,8 @@ func (sq *Queue) getFairMaxResource() *resources.Resource {
 	return sq.internalGetFairMaxResource(limit)
 }
 
+// internalGetFairMaxResource does the real fair max calculation. The limit must not be changed, sortQueues passes
+// the same fair max of the parent for all children.
 func (sq *Queue) internalGetFairMaxResource(limit *resources.Resource) *resources.Resource {
 	sq.RLock()
 	defer sq.RUnlock()
@@ -2350,10 +2355,10 @@ func (sq *Queue) findPreemptionFenceRoot(priorityMap map[string]int64, currentPr
 	return sq.parent.findPreemptionFenceRoot(priorityMap, currentPriority, askResource)
 }
 
-// sortKey returns the values the queue sort compares, read under one lock so they do not change
-// between comparisons. The fair max is read first: it locks the queue and its parents.
-func (sq *Queue) sortKey() queueSortKey {
-	fairMax := sq.getFairMaxResource()
+// sortKey returns the values the queue sort compares, read under one lock so they do not change between comparisons.
+// The fair max builds on the fair max of the parent and is read first, it locks the queue.
+func (sq *Queue) sortKey(parentFairMax *resources.Resource) queueSortKey {
+	fairMax := sq.internalGetFairMaxResource(parentFairMax)
 	sq.RLock()
 	defer sq.RUnlock()
 	return queueSortKey{

@@ -470,7 +470,7 @@ func TestPendingResourceIsCopy(t *testing.T) {
 	got.Resources["vcore"] = 99
 	assert.Equal(t, resources.Quantity(10), leaf.pending.Resources["vcore"], "GetPendingResource result aliases the queue")
 
-	key := leaf.sortKey()
+	key := leaf.sortKey(nil)
 	key.pending.Resources["vcore"] = 99
 	assert.Equal(t, resources.Quantity(10), leaf.pending.Resources["vcore"], "sortKey pending aliases the queue")
 }
@@ -914,6 +914,80 @@ func TestSortQueuesFairMaxNotCappedMax(t *testing.T) {
 	// on the fair max leaf-1000 has the lowest share, 70/1000000, on the capped max the highest, 70/100000
 	parent := parentWithFairMaxLeaves(t, "100", map[string]resources.Quantity{"10": 6, "1000": 70}, nil)
 	assert.Equal(t, "leaf-1000,leaf-10", queueNames(parent.sortQueues()), "lowest share must be first")
+}
+
+// the fair max of a child builds on the fair max of its parent, which merges the max of the parent with the max of
+// each queue above it, the max set on the parent and on the grandparent both count.
+func TestSortQueuesFairMaxFromParent(t *testing.T) {
+	root, err := createRootQueue(map[string]string{"vcore": "100", "memory": "100"})
+	assert.NilError(t, err, "queue create failed")
+	var grandparent, parent *Queue
+	grandparent, err = createManagedQueue(root, "grandparent", true, map[string]string{"memory": "10"})
+	assert.NilError(t, err, "failed to create grandparent queue")
+	parent, err = createManagedQueue(grandparent, "parent", true, map[string]string{"vcore": "1000"})
+	assert.NilError(t, err, "failed to create parent queue")
+	// vcore comes from the max of the parent and memory from the grandparent, the shares are 80000/1000000 and 5/10
+	// without either max, or using the capped max, leaf-memory has the lowest share
+	usage := map[string]map[string]resources.Quantity{
+		"leaf-vcore":  {"vcore": 80000},
+		"leaf-memory": {"memory": 5},
+	}
+	for name, used := range usage {
+		var leaf *Queue
+		leaf, err = createManagedQueue(parent, name, false, nil)
+		assert.NilError(t, err, "failed to create leaf queue")
+		leaf.allocatedResource = resources.NewResourceFromMap(used)
+		leaf.incPendingResource(resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1}))
+	}
+	assert.Equal(t, "leaf-vcore,leaf-memory", queueNames(parent.sortQueues()), "lowest share must be first")
+}
+
+// the max of the root changes while the parent sorts, all children must still be compared using the same fair max
+// of the parent, the order then only depends on the usage.
+func TestSortQueuesFairMaxChange(t *testing.T) {
+	root, err := createRootQueue(map[string]string{"vcore": "100"})
+	assert.NilError(t, err, "queue create failed")
+	var parent *Queue
+	parent, err = createManagedQueue(root, "parent", true, nil)
+	assert.NilError(t, err, "failed to create parent queue")
+	// no max below the root, on the same fair max leaf-b has the lowest share, if leaf-a is compared using a 10 times
+	// larger root max than leaf-b the order reverses, 30000/1000000 against 20000/100000
+	for name, used := range map[string]resources.Quantity{"leaf-a": 30000, "leaf-b": 20000} {
+		var leaf *Queue
+		leaf, err = createManagedQueue(parent, name, false, nil)
+		assert.NilError(t, err, "failed to create leaf queue")
+		leaf.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": used})
+		leaf.incPendingResource(resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1}))
+	}
+
+	small := root.GetMaxResource()
+	large := resources.Multiply(small, 10)
+	stop := make(chan struct{})
+	stopped := make(chan struct{})
+	defer func() {
+		close(stop)
+		<-stopped
+	}()
+	// a node update changes the max of the root, set it directly as SetMaxResource logs each change
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for _, rootMax := range []*resources.Resource{large, small} {
+				root.Lock()
+				root.maxResource = rootMax
+				root.Unlock()
+			}
+		}
+	}()
+	// the max must change between two children to split them, repeat the sort so that happens
+	for i := 0; i < 1000; i++ {
+		assert.Equal(t, "leaf-b,leaf-a", queueNames(parent.sortQueues()), "children compared using a different fair max")
+	}
 }
 
 // tied children keep one order across calls even when pending crosses, and equal ones sort the longest waiting first

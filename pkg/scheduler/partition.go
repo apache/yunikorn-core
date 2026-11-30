@@ -511,18 +511,6 @@ func (pc *PartitionContext) getOrReviveApplication(appID string) *objects.Applic
 	pc.Lock()
 	defer pc.Unlock()
 	if app := pc.applications[appID]; app != nil {
-		if app.GetQueue() == nil {
-			if !app.EnsureAppRevivable() {
-				return nil
-			}
-			resolve := pc.resolveRevivedQueue(app)
-
-			// Reset the app state once revive is over; Move to running
-			app.EnsureAppRunnable()
-			if !resolve {
-				return nil
-			}
-		}
 		return app
 	}
 	return pc.reviveCompletedApplication(appID)
@@ -1896,44 +1884,22 @@ func (pc *PartitionContext) IsQuotaPreemptionEnabled() bool {
 }
 
 func (pc *PartitionContext) moveTerminatedApp(appID string) {
-	app := pc.getApplication(appID)
+	pc.Lock()
+	defer pc.Unlock()
+	app := pc.applications[appID]
 	// nothing to do if the app is not found on the partition
 	if app == nil {
 		log.Log(log.SchedPartition).Debug("Application already removed from app list",
 			zap.String("appID", appID))
 		return
 	}
-	// enter_Completed dispatches this on its own goroutine, so the app can have been revived in the
-	// meantime: moving it now would strip the queue off a running application. Detach the queue and
-	// decide to complete in a single step under the application lock so it cannot race the revival.
-	queue, ok := app.DetachQueueForCompletion()
-	if !ok {
-		log.Log(log.SchedPartition).Info("Application is already under regular completion or revival process, not removing it",
-			zap.String("appID", appID),
-			zap.String("app status", app.CurrentState()))
-		return
-	}
-	if queue != nil {
-		queue.RemoveApplication(app)
-	}
+	app.UnSetQueue()
 	// new ID as completedApplications map key, use negative value to get a divider
 	newID := appID + strconv.FormatInt(-(time.Now()).Unix(), 10)
 	log.Log(log.SchedPartition).Info("Removing terminated application from the application list",
 		zap.String("appID", appID),
 		zap.String("app status", app.CurrentState()))
 	app.LogAppSummary(pc.RmID)
-	pc.Lock()
-	defer pc.Unlock()
-	if app.IsReviving() {
-		// Reverse the above Queue detachment and app removal
-		if queue != nil {
-			queue.AddApplication(app)
-			app.RestoreQueue(queue)
-		}
-		log.Log(log.SchedPartition).Info("Application revived during cleanup, leaving it on the active list",
-			zap.String("appID", appID))
-		return
-	}
 	delete(pc.applications, appID)
 	// only active applications need the mapping, a revival adds it back in resolveRevivedQueue
 	pc.appQueueMapping.RemoveAppQueueMapping(appID)

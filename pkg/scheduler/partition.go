@@ -885,7 +885,6 @@ func (pc *PartitionContext) removeNodeAllocations(node *objects.Node) ([]*object
 				if alloc.GetNodeID() != release.GetNodeID() {
 					// ignore the return as that is the same as alloc, the alloc is gone after this call
 					_ = app.ReplaceAllocation(allocationKey)
-					pc.decReservationCount(app.RemoveAllocationAsk(allocationKey))
 					// we need to check the resources equality
 					delta := resources.Sub(release.GetAllocatedResource(), alloc.GetAllocatedResource())
 					// Any negative value in the delta means that at least one of the requested resource in the
@@ -948,8 +947,6 @@ func (pc *PartitionContext) removeNodeAllocations(node *objects.Node) ([]*object
 				zap.String("nodeID", node.NodeID))
 			continue
 		}
-		// the ask must go with the allocation, the shim adds the allocation back if the pod survives the node removal
-		pc.decReservationCount(app.RemoveAllocationAsk(allocationKey))
 		if err := queue.DecAllocatedResource(alloc.GetAllocatedResource()); err != nil {
 			log.Log(log.SchedPartition).Warn("failed to release resources from queue",
 				zap.String("appID", alloc.GetApplicationID()),
@@ -1383,6 +1380,17 @@ func (pc *PartitionContext) UpdateAllocation(alloc *objects.Allocation) (bool, b
 
 	// check to see if allocation exists already on app
 	existing := app.GetAllocationAsk(allocationKey)
+
+	// node removal keeps the asks of the removed allocations to unwind allocations in progress
+	// replace the ask when the shim adds the allocation back for a pod that survived the removal
+	if existing != nil && allocated && existing.IsAllocated() && !app.IsAllocationAssignedToApp(existing) {
+		log.Log(log.SchedPartition).Info("replacing the ask of an allocation removed with its node",
+			zap.String("partitionName", pc.Name),
+			zap.String("appID", applicationID),
+			zap.String("allocationKey", allocationKey))
+		pc.decReservationCount(app.RemoveAllocationAsk(allocationKey))
+		existing = nil
+	}
 
 	// handle new allocation
 	if existing == nil {

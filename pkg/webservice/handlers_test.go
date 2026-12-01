@@ -2473,6 +2473,7 @@ func TestGetStream_NotFlusherImpl(t *testing.T) {
 	var req *http.Request
 	req, err := http.NewRequest("GET", "/ws/v1/events/stream", strings.NewReader(""))
 	assert.NilError(t, err)
+	req.RemoteAddr = "10.0.0.1:9889"
 	resp := &MockResponseWriter{}
 
 	getStream(resp, req)
@@ -2516,6 +2517,7 @@ func TestGetStream_Count(t *testing.T) {
 	req = req.Clone(cancelCtx)
 	defer cancel()
 	req.URL.RawQuery = "count=2"
+	req.RemoteAddr = "10.0.0.1:9889"
 	go func() {
 		time.Sleep(100 * time.Millisecond)
 		cancel()
@@ -2536,6 +2538,7 @@ func TestGetStream_Count(t *testing.T) {
 	req = req.Clone(cancelCtx)
 	defer cancel()
 	req.URL.RawQuery = "count=xyz"
+	req.RemoteAddr = "10.0.0.1:9889"
 	getStream(resp, req)
 	output = make([]byte, 256)
 	n, err = resp.Body.Read(output)
@@ -2726,6 +2729,7 @@ func initEventsAndCreateRequest(t *testing.T) (*events.EventSystemImpl, *http.Re
 
 	req, err := http.NewRequest("GET", "/ws/v1/events/stream", strings.NewReader(""))
 	assert.NilError(t, err)
+	req.RemoteAddr = "10.0.0.1:9889"
 
 	return ev, req
 }

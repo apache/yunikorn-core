@@ -511,6 +511,18 @@ func (pc *PartitionContext) getOrReviveApplication(appID string) *objects.Applic
 	pc.Lock()
 	defer pc.Unlock()
 	if app := pc.applications[appID]; app != nil {
+		if app.GetQueue() == nil {
+			if !app.EnsureAppRevivable() {
+				return nil
+			}
+			resolve := pc.resolveRevivedQueue(app)
+
+			// Reset the app state once revive is over; Move to running
+			app.EnsureAppRunnable()
+			if !resolve {
+				return nil
+			}
+		}
 		return app
 	}
 	return pc.reviveCompletedApplication(appID)

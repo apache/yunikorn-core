@@ -156,6 +156,7 @@ func assignAllocationsToQueue(t *testing.T, allocations []*Allocation, queue *Qu
 
 func resetQueue(queue *Queue) {
 	queue.applications = make(map[string]*Application)
+	queue.pendingApps = make(map[string]struct{})
 	queue.maxResource = nil
 	queue.allocatedResource = nil
 	queue.guaranteedResource = nil

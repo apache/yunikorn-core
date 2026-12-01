@@ -158,6 +158,7 @@ func resetQ(t *testing.T, queue *Queue) {
 		queue.RemoveApplication(v)
 	}
 	queue.applications = make(map[string]*Application)
+	queue.pendingApps = make(map[string]struct{})
 }
 
 func TestCheckPreconditions(t *testing.T) {
@@ -257,7 +258,7 @@ func TestCheckPreemptionQueueGuarantees(t *testing.T) {
 	app2, ask3, err := creatApp2(childQ2, map[string]resources.Quantity{"first": 5}, "alloc3", appQueueMapping)
 	assert.NilError(t, err)
 
-	childQ2.incPendingResource(ask3.GetAllocatedResource())
+	childQ2.incPendingResource(ask3.GetAllocatedResource(), "", false)
 	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
 	preemptor := NewPreemptor(app2, headRoom, 30*time.Second, ask3, iterator(), false)
 
@@ -307,7 +308,7 @@ func TestCheckPreemptionQueueGuaranteesWithNoGuaranteedResources(t *testing.T) {
 			app2, ask3, err := creatApp2(childQ2, map[string]resources.Quantity{"first": 5}, "alloc3", appQueueMapping)
 			assert.NilError(t, err)
 
-			childQ2.incPendingResource(ask3.GetAllocatedResource())
+			childQ2.incPendingResource(ask3.GetAllocatedResource(), "", false)
 			headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
 			preemptor := NewPreemptor(app2, headRoom, 30*time.Second, ask3, iterator(), false)
 			result, ok := preemptor.TryPreemption()
@@ -459,7 +460,7 @@ func TestTryPreemption(t *testing.T) {
 			assert.NilError(t, err)
 			app2, ask3, err := creatApp2(childQ2, map[string]resources.Quantity{"first": 5, "pods": 1}, "alloc3", appQueueMapping)
 			assert.NilError(t, err)
-			childQ2.incPendingResource(ask3.GetAllocatedResource())
+			childQ2.incPendingResource(ask3.GetAllocatedResource(), "", false)
 			eventSystem := evtMock.NewEventSystem()
 			ask3.askEvents = schedEvt.NewAskEvents(eventSystem)
 			headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10, "pods": 3})
@@ -515,7 +516,7 @@ func TestTryPreemption_SendEvent(t *testing.T) {
 
 	app2, ask3, err := creatApp2(childQ2, map[string]resources.Quantity{"first": 5, "pods": 1}, "alloc3", appQueueMapping)
 	assert.NilError(t, err)
-	childQ2.incPendingResource(ask3.GetAllocatedResource())
+	childQ2.incPendingResource(ask3.GetAllocatedResource(), "", false)
 
 	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10, "pods": 3})
 	preemptor := NewPreemptor(app2, headRoom, 30*time.Second, ask3, iterator(), false)
@@ -3220,7 +3221,7 @@ func TestTryPreemption_PrematureVictimLoopTermination(t *testing.T) {
 
 	preemptorAsk := newAllocationAsk("preemptor", appID2, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 2}))
 	assert.NilError(t, app2.AddAllocationAsk(preemptorAsk))
-	childQ2.incPendingResource(preemptorAsk.GetAllocatedResource())
+	childQ2.incPendingResource(preemptorAsk.GetAllocatedResource(), "", false)
 
 	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
 	preemptor := NewPreemptor(app2, headRoom, 30*time.Second, preemptorAsk, iterator(), false)
@@ -3292,7 +3293,7 @@ func TestTryPreemption_DecoupleAskQueueQuotaFromVictimSize(t *testing.T) {
 	// Preemptor ask needs 2 cores.
 	preemptorAsk := newAllocationAsk("preemptor", appID2, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 2}))
 	assert.NilError(t, app2.AddAllocationAsk(preemptorAsk))
-	childQ2.incPendingResource(preemptorAsk.GetAllocatedResource())
+	childQ2.incPendingResource(preemptorAsk.GetAllocatedResource(), "", false)
 
 	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
 	preemptor := NewPreemptor(app2, headRoom, 30*time.Second, preemptorAsk, iterator(), false)
@@ -3386,7 +3387,7 @@ func TestTryPreemption_PredicateTailVictimsNotTruncated(t *testing.T) {
 			// Preemptor ask needs first: 1.
 			preemptorAsk := newAllocationAsk("preemptor", appID2, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1}))
 			assert.NilError(t, app2.AddAllocationAsk(preemptorAsk))
-			childQ2.incPendingResource(preemptorAsk.GetAllocatedResource())
+			childQ2.incPendingResource(preemptorAsk.GetAllocatedResource(), "", false)
 
 			preemptions := []mock.Preemption{
 				mock.NewPreemption(true, "preemptor", nodeID1, []string{"alloc1", "alloc2"}, 0, tt.predicatePassIndex),
@@ -3453,7 +3454,7 @@ func TestTryPreemption_DecoupleAskQueueQuotaFromVictimSize_AdditionalVictims(t *
 	// Preemptor ask needs 2 cores.
 	preemptorAsk := newAllocationAsk("preemptor", appID2, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 2}))
 	assert.NilError(t, app2.AddAllocationAsk(preemptorAsk))
-	childQ2.incPendingResource(preemptorAsk.GetAllocatedResource())
+	childQ2.incPendingResource(preemptorAsk.GetAllocatedResource(), "", false)
 
 	// Parent has allocated = 8 (child1) + 8 (child2) = 16 == parent Max (16).
 	// Queue headroom is 0. Node has 30 - 8 = 22 available.

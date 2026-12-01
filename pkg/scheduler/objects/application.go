@@ -705,7 +705,7 @@ func (sa *Application) removeAsksInternal(allocKey string, detail si.EventRecord
 		}
 	}
 	// clean up the queue pending resources
-	sa.queue.decPendingResource(deltaPendingResource)
+	sa.queue.decPendingResource(deltaPendingResource, sa.ApplicationID, resources.StrictlyGreaterThanZero(sa.pending))
 	// Check if we need to change state based on the removal:
 	// 1) if pending is zero (no more asks left)
 	// 2) if confirmed allocations is zero (no real tasks running)
@@ -765,7 +765,7 @@ func (sa *Application) AddAllocationAsk(ask *Allocation) error {
 	// Update total pending resource
 	sa.pending = resources.Add(sa.pending, delta)
 	sa.pending.Prune()
-	sa.queue.incPendingResource(delta)
+	sa.queue.incPendingResource(delta, sa.ApplicationID, true)
 
 	log.Log(log.SchedApplication).Info("ask added successfully to application",
 		zap.String("appID", sa.ApplicationID),
@@ -824,7 +824,7 @@ func (sa *Application) UpdateAllocationResources(alloc *Allocation, isQuotaPreem
 		// update pending resources
 		sa.pending = resources.Add(sa.pending, delta)
 		sa.pending.Prune()
-		sa.queue.incPendingResource(delta)
+		sa.queue.incPendingResource(delta, sa.ApplicationID, resources.StrictlyGreaterThanZero(sa.pending))
 		log.Log(log.SchedApplication).Info("updated pending resources for application",
 			zap.String("appID", sa.ApplicationID),
 			zap.String("user", sa.user.User),
@@ -1026,7 +1026,7 @@ func (sa *Application) allocateAsk(ask *Allocation) (*resources.Resource, error)
 	sa.pending = resources.Sub(sa.pending, delta)
 	sa.pending.Prune()
 	// update the pending of the queue with the same delta
-	sa.queue.decPendingResource(delta)
+	sa.queue.decPendingResource(delta, sa.ApplicationID, resources.StrictlyGreaterThanZero(sa.pending))
 
 	return delta, nil
 }
@@ -1057,7 +1057,7 @@ func (sa *Application) deallocateAsk(ask *Allocation) (*resources.Resource, erro
 	delta := ask.GetAllocatedResource()
 	sa.pending = resources.Add(sa.pending, delta)
 	// update the pending of the queue with the same delta
-	sa.queue.incPendingResource(delta)
+	sa.queue.incPendingResource(delta, sa.ApplicationID, true)
 
 	return delta, nil
 }

@@ -284,10 +284,8 @@ func (p *Preemptor) calculateVictimsByNode(nodeAvailable *resources.Resource, po
 				nodeCurrentAvailable.AddTo(victim.GetAllocatedResource())
 				head = append(head, victim)
 			}
-			continue
-		}
-		// check to see if removing this task will keep queue above guaranteed amount; if not, skip to the next one
-		if qv, ok := p.queueByAlloc[victim.GetAllocationKey()]; ok {
+		} else if qv, ok := p.queueByAlloc[victim.GetAllocationKey()]; ok {
+			// check to see if removing this task will keep queue above guaranteed amount; if not, skip to the next one
 			if queueSnapshot, ok2 := allocationsByQueueSnap[qv.QueuePath]; ok2 {
 				remaining := queueSnapshot.GetRemainingGuaranteedResource()
 				queueSnapshot.RemoveAllocation(victim.GetAllocatedResource())
@@ -349,10 +347,8 @@ func (p *Preemptor) calculateVictimsByNode(nodeAvailable *resources.Resource, po
 				index = len(results)
 			}
 			results = append(results, victim)
-			continue
-		}
-		// check to see if removing this task will keep queue above guaranteed amount; if not, skip to the next one
-		if qv, ok := p.queueByAlloc[victim.GetAllocationKey()]; ok {
+		} else if qv, ok := p.queueByAlloc[victim.GetAllocationKey()]; ok {
+			// check to see if removing this task will keep queue above guaranteed amount; if not, skip to the next one
 			if queueSnapshot, ok2 := allocationsByQueueSnap[qv.QueuePath]; ok2 {
 				remaining := queueSnapshot.GetRemainingGuaranteedResource()
 				queueSnapshot.RemoveAllocation(victim.GetAllocatedResource())
@@ -669,7 +665,11 @@ func (p *Preemptor) TryPreemption() (*AllocationResult, bool) {
 		// check if victim contributes to any resource dimension that is still needed
 		allocRes := victim.GetAllocatedResource()
 		for k, needVal := range p.ask.GetAllocatedResource().Resources {
-			if totalVictimsResource.Resources[k] < needVal && allocRes.Resources[k] > 0 {
+			if allocRes.Resources[k] <= 0 {
+				continue
+			}
+			if (fitIn && totalVictimsResource.Resources[k] < needVal) ||
+				p.hasResourceShortfall(nodeID, k, needVal, nodeVictimsResource, totalVictimsResource) {
 				finalVictims = append(finalVictims, victim)
 				totalVictimsResource.AddTo(allocRes)
 				if victim.GetNodeID() == nodeID {
@@ -755,20 +755,27 @@ func (p *Preemptor) hasPreemptionShortfall(nodeID string, nodeVictimsResource *r
 		return true
 	}
 	for k, needVal := range p.ask.GetAllocatedResource().Resources {
-		// Node physical capacity check:
-		// Target node available capacity plus victims on this node must satisfy ask demand
-		nodeAvail := p.nodeAvailableMap[nodeID].Resources[k]
-		if nodeAvail+nodeVictimsResource.Resources[k] < needVal {
+		if p.hasResourceShortfall(nodeID, k, needVal, nodeVictimsResource, totalVictimsResource) {
 			return true
 		}
+	}
+	return false
+}
 
-		// Queue quota headroom check:
-		// Queue headroom plus total victims preempted across the cluster must satisfy ask demand
-		if p.headRoom != nil {
-			if queueAvail, ok := p.headRoom.Resources[k]; ok {
-				if queueAvail+totalVictimsResource.Resources[k] < needVal {
-					return true
-				}
+func (p *Preemptor) hasResourceShortfall(nodeID string, resType string, needVal resources.Quantity, nodeVictimsResource *resources.Resource, totalVictimsResource *resources.Resource) bool {
+	// Node physical capacity check:
+	// Target node available capacity plus victims on this node must satisfy ask demand
+	nodeAvail := p.nodeAvailableMap[nodeID].Resources[resType]
+	if nodeAvail+nodeVictimsResource.Resources[resType] < needVal {
+		return true
+	}
+
+	// Queue quota headroom check:
+	// Queue headroom plus total victims preempted across the cluster must satisfy ask demand
+	if p.headRoom != nil {
+		if queueAvail, ok := p.headRoom.Resources[resType]; ok {
+			if queueAvail+totalVictimsResource.Resources[resType] < needVal {
+				return true
 			}
 		}
 	}
@@ -915,7 +922,7 @@ func (qps *QueuePreemptionSnapshot) RemoveAllocation(alloc *resources.Resource) 
 }
 
 // sortVictimsForPreemption sorts allocations on each node, preferring those that are not originating tasks for an
-// application, those that have opted-in to preemption, lower priotity, newest first, and finally the allocation key
+// application, those that have opted-in to preemption, lower priority, newest first, and finally the allocation key
 func sortVictimsForPreemption(allocationsByNode map[string][]*Allocation) {
 	for _, allocations := range allocationsByNode {
 		sort.SliceStable(allocations, func(i, j int) bool {

@@ -828,6 +828,15 @@ func TestSortAppsWithPlaceholderAllocations(t *testing.T) {
 	assert.NilError(t, err, "could not add ask")
 	phApps = leaf.sortApplications(true)
 	assert.Equal(t, 2, len(phApps))
+
+	// pending without a placeholder allocation is not returned
+	app3 := newApplication("app-3", "default", leaf.QueuePath)
+	app3.queue = leaf
+	leaf.AddApplication(app3)
+	err = app3.AddAllocationAsk(newAllocationAsk("ask-0", "app-3", res))
+	assert.NilError(t, err, "could not add ask")
+	assert.Equal(t, 2, len(leaf.sortApplications(true)))
+	assert.Equal(t, 3, len(leaf.sortApplications(false)))
 }
 
 // This test must not test the sorter that is underlying.

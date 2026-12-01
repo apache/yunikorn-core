@@ -1511,30 +1511,39 @@ func (sq *Queue) sortApplications(withPlaceholdersOnly bool) []*Application {
 		return nil
 	}
 
+	sortingStart := time.Now()
 	apps := sq.getCopyOfPendingApps()
-	if withPlaceholdersOnly {
-		for key, app := range apps {
-			if !app.HasPlaceholderAllocation() {
-				delete(apps, key)
-			}
+	sortType := sq.getSortType()
+	considerPriority := sq.IsPrioritySortEnabled()
+	guaranteed := sq.GetGuaranteedResource()
+	fair := sortType == policies.FairSortPolicy
+
+	keys := make([]appSortKey, 0, len(apps))
+	for _, app := range apps {
+		if withPlaceholdersOnly && !app.HasPlaceholderAllocation() {
+			continue
+		}
+		// the set can hold an application whose pending dropped to zero since the copy was taken
+		if resources.StrictlyGreaterThanZero(app.GetPendingResource()) {
+			keys = append(keys, app.sortKey(guaranteed, fair))
 		}
 	}
-	if len(apps) == 0 {
+	if len(keys) == 0 {
 		return nil
 	}
-
-	// sort applications based on the sorting policy
-	return sortApplications(apps, sq.getSortType(), sq.IsPrioritySortEnabled(), sq.GetGuaranteedResource())
+	sorted := sortApplications(keys, sortType, considerPriority)
+	metrics.GetSchedulerMetrics().ObserveAppSortingLatency(sortingStart)
+	return sorted
 }
 
-// getCopyOfPendingApps returns a shallow copy of the applications in the pending set.
-func (sq *Queue) getCopyOfPendingApps() map[string]*Application {
+// getCopyOfPendingApps returns the applications in the pending set.
+func (sq *Queue) getCopyOfPendingApps() []*Application {
 	sq.RLock()
 	defer sq.RUnlock()
-	apps := make(map[string]*Application, len(sq.pendingApps))
+	apps := make([]*Application, 0, len(sq.pendingApps))
 	for id := range sq.pendingApps {
 		if app, ok := sq.applications[id]; ok {
-			apps[id] = app
+			apps = append(apps, app)
 		}
 	}
 	return apps

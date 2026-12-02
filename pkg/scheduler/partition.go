@@ -1565,8 +1565,9 @@ func (pc *PartitionContext) handleForeignAllocation(allocationKey, applicationID
 
 func (pc *PartitionContext) convertUGI(ugi *si.UserGroupInformation, forced bool) (security.UserGroup, error) {
 	pc.RLock()
-	defer pc.RUnlock()
-	return pc.userGroupCache.ConvertUGI(ugi, forced)
+	ugc := pc.userGroupCache
+	pc.RUnlock()
+	return ugc.ConvertUGI(ugi, forced)
 }
 
 // getOrStoreForeignAlloc returns whether the allocation already exists or stores it if it's new

@@ -392,6 +392,33 @@ func TestValidateConf(t *testing.T) {
 	}
 }
 
+func TestValidateConfSize(t *testing.T) {
+	// generate large content just under the limit
+	post := strings.Builder{}
+	post.Grow(int(common.RequestReadLimit) - 1)
+	for range common.RequestReadLimit {
+		post.WriteByte('a')
+	}
+	req, err := http.NewRequest("POST", "", strings.NewReader(post.String()))
+	assert.NilError(t, err, "new http request must not return an error")
+	resp := httptest.NewRecorder()
+	validateConf(resp, req)
+	assert.Equal(t, resp.Code, http.StatusOK)
+	var vcr dao.ValidateConfResponse
+	err = json.Unmarshal(resp.Body.Bytes(), &vcr)
+	assert.NilError(t, err, unmarshalError)
+	assert.Equal(t, vcr.Allowed, false, "corrupt yaml should have failed")
+	// add bytes to go over the limit
+	post.WriteString("bb")
+	req, err = http.NewRequest("POST", "", strings.NewReader(post.String()))
+	assert.NilError(t, err, "new http request must not return an error")
+	resp = httptest.NewRecorder()
+	validateConf(resp, req)
+	assert.Equal(t, resp.Code, http.StatusRequestEntityTooLarge)
+	err = json.Unmarshal(resp.Body.Bytes(), &vcr)
+	assert.NilError(t, err, unmarshalError)
+}
+
 func TestValidateConfChecksum(t *testing.T) {
 	conf, err := configs.LoadSchedulerConfigFromByteArray([]byte(baseConf))
 	assert.NilError(t, err, "unexpected error loading base config")

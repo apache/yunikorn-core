@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -1273,15 +1274,20 @@ func getStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !streamingLimiter.AddHost(r.Host) {
+	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		buildJSONErrorResponse(w, "Unable to determine requesting host", http.StatusInternalServerError)
+		return
+	}
+
+	if !streamingLimiter.AddHost(remoteHost) {
 		buildJSONErrorResponse(w, "Too many streaming connections", http.StatusServiceUnavailable)
 		return
 	}
-	defer streamingLimiter.RemoveHost(r.Host)
+	defer streamingLimiter.RemoveHost(remoteHost)
 
 	var count uint64
 	if countStr := r.URL.Query().Get("count"); countStr != "" {
-		var err error
 		count, err = strconv.ParseUint(countStr, 10, 64)
 		if err != nil {
 			buildJSONErrorResponse(w, err.Error(), http.StatusBadRequest)
@@ -1291,21 +1297,21 @@ func getStream(w http.ResponseWriter, r *http.Request) {
 
 	rc := http.NewResponseController(w)
 	// make sure both deadlines can be set
-	if err := rc.SetWriteDeadline(time.Time{}); err != nil {
+	if err = rc.SetWriteDeadline(time.Time{}); err != nil {
 		log.Log(log.REST).Error("Cannot set write deadline", zap.Error(err))
 		buildJSONErrorResponse(w, fmt.Sprintf("Cannot set write deadline: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if err := rc.SetReadDeadline(time.Time{}); err != nil {
+	if err = rc.SetReadDeadline(time.Time{}); err != nil {
 		log.Log(log.REST).Error("Cannot set read deadline", zap.Error(err))
 		buildJSONErrorResponse(w, fmt.Sprintf("Cannot set read deadline: %v", err), http.StatusInternalServerError)
 		return
 	}
 	enc := json.NewEncoder(w)
-	stream := eventSystem.CreateEventStream(r.Host, count)
+	stream := eventSystem.CreateEventStream(remoteHost, count)
 	defer eventSystem.RemoveStream(stream)
 
-	if err := enc.Encode(dao.YunikornID{
+	if err = enc.Encode(dao.YunikornID{
 		InstanceUUID: schedulerContext.Load().GetUUID(),
 	}); err != nil {
 		buildJSONErrorResponse(w, err.Error(), http.StatusInternalServerError)
@@ -1320,10 +1326,10 @@ func getStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			log.Log(log.REST).Info("Connection closed for event stream client",
-				zap.String("host", r.Host))
+				zap.String("host", remoteHost))
 			return
 		case e, ok := <-stream.Events:
-			err := rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			err = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if err != nil {
 				// should not fail at this point
 				log.Log(log.REST).Error("Cannot set write deadline", zap.Error(err))
@@ -1339,9 +1345,9 @@ func getStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			if err := enc.Encode(e); err != nil {
+			if err = enc.Encode(e); err != nil {
 				log.Log(log.REST).Error("Marshalling error",
-					zap.String("host", r.Host))
+					zap.String("host", remoteHost))
 				buildJSONErrorResponse(w, err.Error(), http.StatusOK) // status code is 200 at this point, cannot be changed
 				return
 			}

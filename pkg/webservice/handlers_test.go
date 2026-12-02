@@ -2500,6 +2500,7 @@ func TestGetStream_NotFlusherImpl(t *testing.T) {
 	var req *http.Request
 	req, err := http.NewRequest("GET", "/ws/v1/events/stream", strings.NewReader(""))
 	assert.NilError(t, err)
+	req.RemoteAddr = "10.0.0.1:9889"
 	resp := &MockResponseWriter{}
 
 	getStream(resp, req)
@@ -2543,6 +2544,7 @@ func TestGetStream_Count(t *testing.T) {
 	req = req.Clone(cancelCtx)
 	defer cancel()
 	req.URL.RawQuery = "count=2"
+	req.RemoteAddr = "10.0.0.1:9889"
 	go func() {
 		time.Sleep(100 * time.Millisecond)
 		cancel()
@@ -2563,6 +2565,7 @@ func TestGetStream_Count(t *testing.T) {
 	req = req.Clone(cancelCtx)
 	defer cancel()
 	req.URL.RawQuery = "count=xyz"
+	req.RemoteAddr = "10.0.0.1:9889"
 	getStream(resp, req)
 	output = make([]byte, 256)
 	n, err = resp.Body.Read(output)
@@ -2659,6 +2662,58 @@ func TestGetStream_Limit(t *testing.T) {
 	assertGetStreamError(t, false, req, resp, http.StatusServiceUnavailable, "Too many streaming connections")
 }
 
+func TestGetStreamIllegalHost(t *testing.T) {
+	setup(t, configDefault, 1)
+	defer schedulerContext.Load().Stop()
+	ev, req := initEventsAndCreateRequest(t)
+	req = req.Clone(t.Context())
+	defer ev.Stop()
+	req.RemoteAddr = "10.0.0.1" // missing port ipv4
+	resp := httptest.NewRecorder()
+	getStream(resp, req)
+	output := make([]byte, 256)
+	n, err := resp.Body.Read(output)
+	assert.NilError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+	assertYunikornError(t, string(output[:n]), "Unable to determine requesting host")
+	req.RemoteAddr = "[2001:db8:0:1:1:1:1:1]" // missing port ipv6
+	getStream(resp, req)
+	output = make([]byte, 256)
+	n, err = resp.Body.Read(output)
+	assert.NilError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+	assertYunikornError(t, string(output[:n]), "Unable to determine requesting host")
+	req.RemoteAddr = "[2001:db8:0:1:1:1:1:1:10" // incorrect brackets for ipv6
+	getStream(resp, req)
+	output = make([]byte, 256)
+	n, err = resp.Body.Read(output)
+	assert.NilError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+	assertYunikornError(t, string(output[:n]), "Unable to determine requesting host")
+}
+
+func TestGetStreamHostHeader(t *testing.T) {
+	setup(t, configDefault, 1)
+	defer schedulerContext.Load().Stop()
+	ev, req := initEventsAndCreateRequest(t)
+	req = req.Clone(t.Context())
+	defer ev.CloseAllStreams()
+	defer ev.Stop()
+	req.RemoteAddr = "10.0.0.1:10000"
+	req.Header.Add("Host", "host_overridden")
+	go getStream(NewResponseRecorderWithDeadline(), req)
+	// wait until the StreamingLimiter.AddHost() calls
+	err := common.WaitForCondition(time.Millisecond, time.Second, func() bool {
+		streamingLimiter.Lock()
+		defer streamingLimiter.Unlock()
+		return streamingLimiter.streams == 1
+	})
+	assert.NilError(t, err)
+	streams := ev.GetEventStreams()
+	assert.Equal(t, len(streams), 1, "expected stream to be created")
+	assert.Equal(t, streams[0].Name, "10.0.0.1")
+}
+
 func assertGetStreamError(t *testing.T, withUUID bool, req *http.Request, resp any, statusCode int, expectedMsg string) {
 	t.Helper()
 	var response *http.Response
@@ -2699,9 +2754,9 @@ func initEventsAndCreateRequest(t *testing.T) (*events.EventSystemImpl, *http.Re
 	ev := events.GetEventSystem().(*events.EventSystemImpl) //nolint:errcheck
 	ev.StartServiceWithPublisher(false)
 
-	var req *http.Request
 	req, err := http.NewRequest("GET", "/ws/v1/events/stream", strings.NewReader(""))
 	assert.NilError(t, err)
+	req.RemoteAddr = "10.0.0.1:9889"
 
 	return ev, req
 }

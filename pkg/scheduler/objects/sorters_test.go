@@ -225,7 +225,7 @@ func TestSortQueuesFairMaxEqualShare(t *testing.T) {
 	for i, priority := range []int32{1, 3, 2} {
 		queues[i].queue.currentPriority = priority
 		fairMax := queues[i].fairMax
-		queues[i] = queues[i].queue.sortKey()
+		queues[i] = queues[i].queue.sortKey(nil)
 		queues[i].fairMax = fairMax
 	}
 	allOrders := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
@@ -243,7 +243,7 @@ func createQueuesWithFairMax(t *testing.T, root *Queue, usage, limit []int64) []
 		queue, err := createManagedQueue(root, "q"+strconv.Itoa(i), false, nil)
 		assert.NilError(t, err, "failed to create leaf queue")
 		queue.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": resources.Quantity(used)})
-		key := queue.sortKey()
+		key := queue.sortKey(nil)
 		key.fairMax = resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": resources.Quantity(limit[i])})
 		queues = append(queues, key)
 	}
@@ -254,7 +254,7 @@ func createQueuesWithFairMax(t *testing.T, root *Queue, usage, limit []int64) []
 func fairMaxList(queues []*Queue, fairMax []*resources.Resource) []queueSortKey {
 	list := make([]queueSortKey, 0, len(queues))
 	for i, queue := range queues {
-		key := queue.sortKey()
+		key := queue.sortKey(nil)
 		key.fairMax = fairMax[i]
 		list = append(list, key)
 	}
@@ -347,7 +347,7 @@ func newSortInputQueues(t *testing.T, rng *rand.Rand, count int) []queueSortKey 
 		queue.currentPriority = int32(rng.Intn(3)) //nolint:gosec // range is small and positive
 		queue.pending = resources.NewResourceFromMap(map[string]resources.Quantity{
 			"vcore": resources.Quantity(1 + rng.Intn(3)), "memory": resources.Quantity(1 + rng.Intn(3))})
-		key := queue.sortKey()
+		key := queue.sortKey(nil)
 		key.fairMax = resources.NewResourceFromMap(map[string]resources.Quantity{
 			"vcore": resources.Quantity(1000 * (1 + rng.Intn(2))), "memory": resources.Quantity(1000 * (1 + rng.Intn(2)))})
 		keys = append(keys, key)

@@ -193,13 +193,13 @@ func (p *Preemptor) initWorkingState() int {
 			// track allocated and available resources
 			nodeAvailableMap[node.NodeID] = node.GetAvailableResource()
 			for _, alloc := range node.GetForeignAllocations() {
+				if alloc.GetPriority() >= p.ask.GetPriority() {
+					continue
+				}
 				if !alloc.IsPreemptable() || alloc.GetRequiredNode() != "" || alloc.IsPreempted() || alloc.IsReleased() {
 					continue
 				}
 				if !p.ask.GetAllocatedResource().MatchAny(alloc.GetAllocatedResource()) {
-					continue
-				}
-				if alloc.GetPriority() >= p.ask.GetPriority() {
 					continue
 				}
 				allocationsByNode[node.NodeID] = append(allocationsByNode[node.NodeID], alloc)

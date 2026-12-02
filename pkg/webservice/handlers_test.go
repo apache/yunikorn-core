@@ -603,7 +603,7 @@ func TestGetConfigYAML(t *testing.T) {
 	configs.SetConfigMap(updatedExtraConf)
 
 	// check that we return yaml by default, unmarshal will error when we don't
-	req.Header.Set("Accept", "unknown")
+	req.Header.Set(HeaderAccept, "unknown")
 	resp = &MockResponseWriter{}
 	getClusterConfig(resp, req)
 	err = yaml.Unmarshal(resp.outputBytes, conf)
@@ -622,7 +622,7 @@ func TestGetConfigJSON(t *testing.T) {
 	// No err check: new request always returns correctly
 	//nolint: errcheck
 	req, _ := http.NewRequest("GET", "", nil)
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set(HeaderAccept, HeaderJSONAccept)
 	resp := &MockResponseWriter{}
 	getClusterConfig(resp, req)
 
@@ -3085,4 +3085,29 @@ func newForeignAlloc(allocationKey string, nodeID string, resAlloc *resources.Re
 		},
 		Priority: priority,
 	})
+}
+
+func Test_writeHeaders(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+	}{
+		{"get", http.MethodGet},
+		{"post", http.MethodPost},
+		{"options", http.MethodOptions},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			allowMethods := "GET, OPTIONS"
+			if tt.method == http.MethodPost {
+				allowMethods = "OPTIONS, POST"
+			}
+			w := httptest.NewRecorder()
+			writeHeaders(w, tt.method)
+			assert.Equal(t, len(w.Result().Header), 3, "expecting 3 headers by default")
+			assert.Equal(t, w.Result().Header[HeaderContentType][0], HeaderJSON)
+			assert.Equal(t, w.Result().Header[HeaderAllowHeaders][0], HeadersAllowed)
+			assert.Equal(t, w.Result().Header[HeaderAllowMethods][0], allowMethods)
+		})
+	}
 }

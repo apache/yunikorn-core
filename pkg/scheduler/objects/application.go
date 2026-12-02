@@ -2105,17 +2105,6 @@ func (sa *Application) SetQueue(queue *Queue) {
 	metrics.GetSchedulerMetrics().IncTotalApplicationsNew()
 }
 
-// remove the leaf queue the application runs in, used when completing the app
-func (sa *Application) UnSetQueue() {
-	if sa.queue != nil {
-		sa.queue.RemoveApplication(sa)
-	}
-	sa.Lock()
-	defer sa.Unlock()
-	sa.queue = nil
-	sa.finishedTime = time.Now()
-}
-
 // RestoreQueue re-attaches a queue to an application being revived out of Completed. Unlike SetQueue
 // it does not count the application as newly submitted. The revived flag is raised here, together
 // with the queue, so a concurrent moveTerminatedApp cannot tear the application down in the window
@@ -2135,7 +2124,7 @@ func (sa *Application) RestoreQueue(queue *Queue) {
 func (sa *Application) DetachQueueForCompletion() (*Queue, bool) {
 	sa.Lock()
 	defer sa.Unlock()
-	if sa.IsReviving() || !sa.IsTerminated() {
+	if !sa.IsTerminated() {
 		return nil, false
 	}
 	queue := sa.queue

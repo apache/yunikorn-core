@@ -2266,12 +2266,12 @@ func TestGetAllRequests(t *testing.T) {
 	assert.Equal(t, app.getAllRequestsInternal()[0], ask, "Unexpected request found in the app")
 }
 
-func TestGetQueueNameAfterUnsetQueue(t *testing.T) {
+func TestGetQueueNameAfterDetachQueueForCompletion(t *testing.T) {
 	app := newApplication(appID1, "default", "root.unknown")
 	assert.Equal(t, app.GetQueuePath(), "root.unknown")
 
 	// the queue is reset to nil but GetQueuePath should work well
-	app.UnSetQueue()
+	app.DetachQueueForCompletion()
 	assert.Assert(t, app.queue == nil)
 	assert.Equal(t, app.GetQueuePath(), "root.unknown")
 }
@@ -2281,14 +2281,8 @@ func TestFinishedTime(t *testing.T) {
 	assert.Assert(t, app.finishedTime.IsZero())
 	assert.Assert(t, app.FinishedTime().IsZero())
 
-	// Don't need sleep here, anytime finished, we will set finishedTime for now
-	app.UnSetQueue()
-	assert.Assert(t, !app.finishedTime.IsZero())
-	assert.Assert(t, !app.FinishedTime().IsZero())
-
-	// when app is rejected, finishedTime is rejectedTime
-	app1 := newApplication(appID1, "default", "root.unknown")
-	app1.SetState(Rejected.String())
+	app.SetState(Completed.String())
+	app.DetachQueueForCompletion()
 	assert.Assert(t, !app.finishedTime.IsZero())
 	assert.Assert(t, !app.FinishedTime().IsZero())
 }
@@ -3952,7 +3946,7 @@ func TestTryReservedAllocateMaxTime(t *testing.T) {
 func TestTryReservedAllocateDetachedQueue(t *testing.T) {
 	app, ask, node := newReservationTestSetup(t, "")
 	assert.Equal(t, app.UnReserve(node, ask), 1, "reservation should have been removed")
-	app.UnSetQueue()
+	app.DetachQueueForCompletion()
 
 	result := app.tryReservedAllocate(resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100}), getNodeIteratorFn(node))
 	assert.Assert(t, result == nil, "nothing to allocate without a reservation")

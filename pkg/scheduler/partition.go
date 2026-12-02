@@ -1905,15 +1905,21 @@ func (pc *PartitionContext) moveTerminatedApp(appID string) {
 			zap.String("appID", appID))
 		return
 	}
-	if !app.IsTerminated() {
+	queue, ok := app.DetachQueueForCompletion()
+	if !ok {
+		log.Log(log.SchedPartition).Info("Application is already under regular completion or revival process, not removing it",
+			zap.String("appID", appID),
+			zap.String("appState", app.CurrentState()))
 		return
 	}
-	app.UnSetQueue()
+	if queue != nil {
+		queue.RemoveApplication(app)
+	}
 	// new ID as completedApplications map key, use negative value to get a divider
 	newID := appID + strconv.FormatInt(-(time.Now()).Unix(), 10)
 	log.Log(log.SchedPartition).Info("Removing terminated application from the application list",
 		zap.String("appID", appID),
-		zap.String("app status", app.CurrentState()))
+		zap.String("appState", app.CurrentState()))
 	app.LogAppSummary(pc.RmID)
 	delete(pc.applications, appID)
 	// only active applications need the mapping, a revival adds it back in resolveRevivedQueue

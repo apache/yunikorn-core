@@ -148,7 +148,9 @@ func TestUpdateAllocationRestoresQueueForUnqueuedApp(t *testing.T) {
 	app := newApplication(appID1, "default", defQueue)
 	assert.NilError(t, partition.AddApplication(app), "add application failed")
 	app.SetState(objects.Completed.String())
-	app.UnSetQueue()
+	queue := app.GetQueue()
+	app.DetachQueueForCompletion()
+	queue.RemoveApplication(app)
 	assert.Assert(t, app.GetQueue() == nil, "app should have lost its queue")
 	assert.Assert(t, partition.getApplication(appID1) != nil, "app is still on the active list")
 

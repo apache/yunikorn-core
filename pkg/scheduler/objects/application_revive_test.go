@@ -127,7 +127,7 @@ func TestRevivedAppTracksCompletedResourceWithoutPanic(t *testing.T) {
 func TestRestoreQueueClearsFinishedTime(t *testing.T) {
 	setupUGM()
 	app := completedApp(t, "")
-	app.UnSetQueue()
+	app.DetachQueueForCompletion()
 	assert.Assert(t, !app.FinishedTime().IsZero(), "finished time should be set after completion")
 
 	queue, err := createRootQueue(nil)

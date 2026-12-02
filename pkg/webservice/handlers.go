@@ -67,6 +67,15 @@ const (
 	AppStateActive    = "active"
 	AppStateRejected  = "rejected"
 	AppStateCompleted = "completed"
+
+	HeaderAccept       = "Accept"
+	HeaderAllowMethods = "Access-Control-Allow-Methods"
+	HeaderAllowHeaders = "Access-Control-Allow-Headers"
+	HeaderContentType  = "Content-Type"
+	HeadersAllowed     = "X-Requested-With,Content-Type,Accept,Origin"
+	HeaderJSONAccept   = "application/json"
+	HeaderJSON         = "application/json; charset=UTF-8"
+	HeaderYAML         = "application/x-yaml; charset=UTF-8"
 )
 
 var allowedActiveStatusMsg string
@@ -175,14 +184,13 @@ func validateConf(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeHeaders(w http.ResponseWriter, method string) {
-	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set(HeaderContentType, HeaderJSON)
 	methods := "GET, OPTIONS"
 	if method == http.MethodPost {
 		methods = "OPTIONS, POST"
 	}
-	w.Header().Set("Access-Control-Allow-Methods", methods)
-	w.Header().Set("Access-Control-Allow-Headers", "X-Requested-With,Content-Type,Accept,Origin")
+	w.Header().Set(HeaderAllowMethods, methods)
+	w.Header().Set(HeaderAllowHeaders, HeadersAllowed)
 }
 
 func buildJSONErrorResponse(w http.ResponseWriter, detail string, code int) {
@@ -556,10 +564,10 @@ func getClusterConfig(w http.ResponseWriter, r *http.Request) {
 	conf := getClusterConfigDAO()
 
 	// check if we have a request for json output
-	if r.Header.Get("Accept") == "application/json" {
+	if r.Header.Get(HeaderAccept) == HeaderJSONAccept {
 		marshalledConf, err = json.Marshal(&conf)
 	} else {
-		w.Header().Set("Content-Type", "application/x-yaml; charset=UTF-8")
+		w.Header().Set(HeaderContentType, HeaderYAML)
 		marshalledConf, err = yaml.Marshal(&conf)
 	}
 	if err != nil {

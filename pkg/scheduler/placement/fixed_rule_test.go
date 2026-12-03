@@ -58,6 +58,14 @@ func TestFixedRule(t *testing.T) {
 	if err == nil || fr != nil {
 		t.Errorf("fixed rule create did not fail with parent rule and qualified child queue name, err 'nil', rule: %v", fr)
 	}
+	for value, qualified := range map[string]bool{"rootx": false, "root": true, "root.a": true} {
+		conf = configs.PlacementRule{Name: "fixed", Value: value}
+		fr, err = newRule(conf)
+		assert.NilError(t, err, "fixed rule create failed for value %s", value)
+		fixed, ok := fr.(*fixedRule)
+		assert.Assert(t, ok, "unexpected rule type for value %s", value)
+		assert.Equal(t, qualified, fixed.qualified, "unexpected qualified state for value %s", value)
+	}
 }
 
 func TestFixedRulePlace(t *testing.T) {
@@ -79,6 +87,7 @@ func TestFixedRulePlace(t *testing.T) {
 	}{
 		{"fixed queue that exists directly under the root", "root.testqueue", configs.PlacementRule{Name: "fixed", Value: "testqueue"}, true},
 		{"fixed queue that exists directly in hierarchy", "root.testparent.testchild", configs.PlacementRule{Name: "fixed", Value: "testparent.testchild"}, true},
+		{"fixed queue starting with root is not qualified", "root.rootx", configs.PlacementRule{Name: "fixed", Value: "rootx", Create: true}, true},
 		{"fixed queue that does not exists", "root.newqueue", configs.PlacementRule{Name: "fixed", Value: "newqueue", Create: true}, true},
 		{"place in a parent queue should not fail: failure happens on create in this case", "root.testparent", configs.PlacementRule{Name: "fixed", Value: "root.testparent"}, true},
 		{"place in a child using a parent", "root.testparent.testchild", configs.PlacementRule{Name: "fixed", Value: "testchild", Parent: &configs.PlacementRule{Name: "fixed", Value: "testparent"}}, true},

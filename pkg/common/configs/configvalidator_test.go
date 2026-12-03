@@ -505,6 +505,24 @@ func TestCheckPlacementRules(t *testing.T) {
 	}
 	err = checkPlacementRules(conf)
 	assert.ErrorContains(t, err, "illegal fully qualified 'fixed' rule with value root.default.leaf")
+
+	// a value that only starts with root is unqualified and nests under its parent
+	conf.PlacementRules = []PlacementRule{
+		{
+			Name:   "fixed",
+			Value:  "rootx",
+			Create: true,
+			Parent: &PlacementRule{
+				Name:  "fixed",
+				Value: "root.admins",
+			},
+		},
+	}
+	err = checkPlacementRules(conf)
+	assert.NilError(t, err)
+	path, _, _, err := getLongestStaticPath(conf.PlacementRules[0])
+	assert.NilError(t, err)
+	assert.Equal(t, "root.admins.rootx", path)
 }
 
 func createQueueConfig() []QueueConfig {

@@ -325,7 +325,9 @@ func (sa *Application) HandleApplicationEvent(event applicationEvent) error {
 	return err
 }
 
-func (sa *Application) EnsureAppRevivable() bool {
+func (sa *Application) EnsureRevivable() bool {
+	sa.Lock()
+	defer sa.Unlock()
 	err := sa.HandleApplicationEvent(ReviveApplication)
 	if err != nil {
 		log.Log(log.SchedPartition).Warn("Application state not changed to Reviving while reviving application",
@@ -337,7 +339,9 @@ func (sa *Application) EnsureAppRevivable() bool {
 	return true
 }
 
-func (sa *Application) EnsureAppCompleted() bool {
+func (sa *Application) EnsureCompleted() bool {
+	sa.Lock()
+	defer sa.Unlock()
 	err := sa.HandleApplicationEvent(CompleteApplication)
 	if err != nil {
 		log.Log(log.SchedPartition).Warn("Application state not changed to Completed while reviving application",
@@ -349,7 +353,9 @@ func (sa *Application) EnsureAppCompleted() bool {
 	return true
 }
 
-func (sa *Application) EnsureAppRunnable() bool {
+func (sa *Application) EnsureRunnable() bool {
+	sa.Lock()
+	defer sa.Unlock()
 	err := sa.HandleApplicationEvent(RunApplication)
 	if err != nil {
 		log.Log(log.SchedPartition).Warn("Application state not changed to Running while reviving application",

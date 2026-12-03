@@ -110,9 +110,9 @@ func TestRevivedAppTracksCompletedResourceWithoutPanic(t *testing.T) {
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 5})
 	alloc := newAllocation(appID1, nodeID1, res)
 	assert.NilError(t, app.AddAllocation(alloc))
-	revive := app.EnsureAppRevivable()
+	revive := app.EnsureRevivable()
 	assert.Assert(t, revive)
-	runnable := app.EnsureAppRunnable()
+	runnable := app.EnsureRunnable()
 	assert.Assert(t, runnable)
 
 	app.RLock()
@@ -175,7 +175,7 @@ func TestReviveMetricsBalance(t *testing.T) {
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 5})
 	assert.NilError(t, app.AddAllocationAsk(newAllocationAsk("late-ask", appID1, res)))
 
-	revive := app.EnsureAppRevivable()
+	revive := app.EnsureRevivable()
 	assert.Assert(t, revive)
 
 	completed, err = metrics.GetSchedulerMetrics().GetTotalApplicationsCompleted()
@@ -185,7 +185,7 @@ func TestReviveMetricsBalance(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, revived, 1, "revived gauge should count the revival")
 
-	runnable := app.EnsureAppRunnable()
+	runnable := app.EnsureRunnable()
 	assert.Assert(t, runnable)
 
 	revived, err = metrics.GetSchedulerMetrics().GetTotalApplicationsRevived()
@@ -235,7 +235,7 @@ func TestDetachQueueForCompletion(t *testing.T) {
 func TestDetachQueueForCompletionSkipsRevived(t *testing.T) {
 	setupUGM()
 	app := completedApp(t, "rm-detach")
-	app.EnsureAppRevivable()
+	app.EnsureRevivable()
 	queue := app.GetQueue()
 	app.RestoreQueue(queue)
 

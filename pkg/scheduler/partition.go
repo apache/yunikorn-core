@@ -512,13 +512,13 @@ func (pc *PartitionContext) getOrReviveApplication(appID string) *objects.Applic
 	defer pc.Unlock()
 	if app := pc.applications[appID]; app != nil {
 		if app.GetQueue() == nil {
-			if !app.EnsureAppRevivable() {
+			if !app.EnsureRevivable() {
 				return nil
 			}
 			resolve := pc.resolveRevivedQueue(app)
 
 			// Reset the app state once revive is over; Move to running
-			app.EnsureAppRunnable()
+			app.EnsureRunnable()
 			if !resolve {
 				return nil
 			}
@@ -535,13 +535,13 @@ func (pc *PartitionContext) reviveCompletedApplication(appID string) *objects.Ap
 	if app == nil {
 		return nil
 	}
-	if !app.EnsureAppRevivable() {
+	if !app.EnsureRevivable() {
 		return nil
 	}
 	if !pc.resolveRevivedQueue(app) {
 		// no queue to run in: hand it back to the completed list so it is not lost
 		// Reset the app state only if revive fails; Move to completed
-		app.EnsureAppCompleted()
+		app.EnsureCompleted()
 		return nil
 	}
 	log.Log(log.SchedPartition).Info("reviving completed application for new work from the shim",
@@ -550,7 +550,7 @@ func (pc *PartitionContext) reviveCompletedApplication(appID string) *objects.Ap
 		zap.String("queue", app.GetQueuePath()))
 
 	// Move the app state to running as app has been revived successfully
-	app.EnsureAppRunnable()
+	app.EnsureRunnable()
 	return app
 }
 

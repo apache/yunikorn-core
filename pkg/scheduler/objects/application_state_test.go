@@ -489,35 +489,35 @@ func TestRevivingStateTransition(t *testing.T) {
 	assert.Equal(t, appInfo.CurrentState(), New.String())
 
 	// new to reviving
-	err := appInfo.EnsureAppRevivable()
+	err := appInfo.EnsureRevivable()
 	assert.Assert(t, !err, "event reviveApplication inappropriate in current state New")
 
 	// new to accepted
-	err = appInfo.EnsureAppRunnable()
+	err = appInfo.EnsureRunnable()
 	assert.Assert(t, err, "App should be accepted in current state Accepted")
 
 	// accepted to reviving
-	err = appInfo.EnsureAppRevivable()
+	err = appInfo.EnsureRevivable()
 	assert.Assert(t, !err, "App should be accepted in current state Accepted")
 
 	// accepted to running
-	err = appInfo.EnsureAppRunnable()
+	err = appInfo.EnsureRunnable()
 	assert.Assert(t, err, "App should be accepted in current state Running")
 
 	// running to reviving
-	err = appInfo.EnsureAppRevivable()
+	err = appInfo.EnsureRevivable()
 	assert.Assert(t, err, "App should be accepted in current state Running")
 
 	// reviving to completed
-	err = appInfo.EnsureAppCompleted()
+	err = appInfo.EnsureCompleted()
 	assert.Assert(t, err, "App should be accepted in current state Completed")
 
 	// completed to reviving
-	err = appInfo.EnsureAppRevivable()
+	err = appInfo.EnsureRevivable()
 	assert.Assert(t, err, "App should be accepted in current state Reviving")
 
 	// reviving to running
-	err = appInfo.EnsureAppRunnable()
+	err = appInfo.EnsureRunnable()
 	assert.Assert(t, err, "App should be accepted in current state Running")
 }
 

@@ -3946,6 +3946,7 @@ func TestTryReservedAllocateMaxTime(t *testing.T) {
 func TestTryReservedAllocateDetachedQueue(t *testing.T) {
 	app, ask, node := newReservationTestSetup(t, "")
 	assert.Equal(t, app.UnReserve(node, ask), 1, "reservation should have been removed")
+	app.SetState(Completed.String())
 	app.DetachQueueForCompletion()
 
 	result := app.tryReservedAllocate(resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100}), getNodeIteratorFn(node))

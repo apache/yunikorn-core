@@ -137,6 +137,31 @@ func TestGetEventsFromId_WhenFull(t *testing.T) {
 	verifyRecords(t, 18, 22, records)
 }
 
+func TestGetEventsFromId_WrapShortCount(t *testing.T) {
+	// slots hold ids 4,5,2,3 with the head at slot 2
+	buffer := newEventRingBuffer(4)
+	populate(buffer, 6)
+	records, lowest, highest := buffer.GetEventsFromID(2, 1)
+	assert.Equal(t, 1, len(records))
+	assert.Equal(t, uint64(2), lowest)
+	assert.Equal(t, uint64(5), highest)
+	verifyRecords(t, 2, 3, records)
+
+	records, _, _ = buffer.GetEventsFromID(3, 1)
+	assert.Equal(t, 1, len(records))
+	verifyRecords(t, 3, 4, records)
+
+	// crosses the slice end into slot 0
+	records, _, _ = buffer.GetEventsFromID(3, 2)
+	assert.Equal(t, 2, len(records))
+	verifyRecords(t, 3, 5, records)
+
+	// capped at the head
+	records, _, _ = buffer.GetEventsFromID(2, 10)
+	assert.Equal(t, 4, len(records))
+	verifyRecords(t, 2, 6, records)
+}
+
 func TestGetEventsFromId_WhenEmpty(t *testing.T) {
 	buffer := newEventRingBuffer(20)
 	records, lowest, highest := buffer.GetEventsFromID(18, math.MaxUint64)

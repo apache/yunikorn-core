@@ -155,7 +155,7 @@ func (pc *PartitionContext) initialPartitionFromConfig(conf configs.PartitionCon
 
 	// update limit settings: start at the root
 	if !silence {
-		return ugm.GetUserManager().UpdateConfig(queueConf, conf.Queues[0].Name)
+		return ugm.GetUserManager().UpdateConfig(queueConf, configs.RootQueue)
 	}
 	return nil
 }
@@ -213,7 +213,7 @@ func (pc *PartitionContext) updatePartitionDetails(conf configs.PartitionConfig)
 		return err
 	}
 	// update limit settings: start at the root
-	return ugm.GetUserManager().UpdateConfig(queueConf, conf.Queues[0].Name)
+	return ugm.GetUserManager().UpdateConfig(queueConf, configs.RootQueue)
 }
 
 // Process the config structure and create a queue info tree for this partition.

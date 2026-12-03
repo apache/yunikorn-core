@@ -2175,3 +2175,32 @@ func TestManagerResourceSnapshotsConcurrent(t *testing.T) {
 	assert.Assert(t, resources.Equals(manager.GetUserResources("user1"), usage))
 	assert.Assert(t, resources.Equals(manager.GetGroupResources("group1"), usage))
 }
+
+func TestEnsureGroupTrackerForAppRemovedUserTracker(t *testing.T) {
+	user := security.UserGroup{User: "user1", Groups: []string{"group1"}}
+	usage := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1})
+
+	// the caller holds the tracker across the window in which it is removed from the manager
+	t.Run("released by last allocation", func(t *testing.T) {
+		manager := newManager()
+		assert.NilError(t, manager.UpdateConfig(createConfigWithLimits(nil).Queues[0], "root"))
+		assert.Assert(t, manager.CanRunApp(queuePathParent, "app-1", user))
+		manager.IncreaseTrackedResource(queuePathParent, "app-1", usage, user)
+		userTracker := manager.getUserTracker(user.User, manager.getUserWildCardLimits())
+		manager.DecreaseTrackedResource(queuePathParent, "app-1", usage, user, true)
+		assert.Assert(t, manager.GetUserTracker(user.User) == nil)
+		manager.ensureGroupTrackerForApp(queuePathParent, "app-2", user, userTracker)
+		assert.Assert(t, userTracker.hasGroupForApp("app-2"))
+	})
+
+	t.Run("deleted by config reload", func(t *testing.T) {
+		manager := newManager()
+		limits := []configs.Limit{createLimit([]string{user.User}, nil, largeResource, 0)}
+		assert.NilError(t, manager.UpdateConfig(createConfigWithLimits(limits).Queues[0], "root"))
+		userTracker := manager.getUserTracker(user.User, manager.getUserWildCardLimits())
+		assert.NilError(t, manager.UpdateConfig(createConfigWithLimits(nil).Queues[0], "root"))
+		assert.Assert(t, manager.GetUserTracker(user.User) == nil)
+		manager.ensureGroupTrackerForApp(queuePathParent, "app-1", user, userTracker)
+		assert.Assert(t, userTracker.hasGroupForApp("app-1"))
+	})
+}

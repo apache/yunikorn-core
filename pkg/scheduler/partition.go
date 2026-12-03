@@ -1570,17 +1570,21 @@ func (pc *PartitionContext) convertUGI(ugi *si.UserGroupInformation, forced bool
 	return ugc.ConvertUGI(ugi, forced)
 }
 
-// getOrStoreForeignAlloc returns whether the allocation already exists or stores it if it's new
+// getOrStoreForeignAlloc returns whether the allocation already exists and stores the latest reference
 func (pc *PartitionContext) getOrStoreForeignAlloc(alloc *objects.Allocation) bool {
 	pc.Lock()
 	defer pc.Unlock()
 	allocKey := alloc.GetAllocationKey()
 	existing := pc.foreignAllocs[allocKey]
-	if existing == nil {
-		pc.foreignAllocs[allocKey] = alloc
-		return false
+	if existing != nil && existing.IsPreempted() {
+		if err := alloc.MarkPreempted(); err != nil {
+			log.Log(log.SchedPartition).Debug("failed to preserve preempted state on foreign allocation update",
+				zap.String("allocationKey", allocKey),
+				zap.Error(err))
+		}
 	}
-	return true
+	pc.foreignAllocs[allocKey] = alloc
+	return existing != nil
 }
 
 // calculate overall nodes resource usage and returns a map as the result,

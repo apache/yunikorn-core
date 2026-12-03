@@ -1059,6 +1059,14 @@ func TestUpdateForeignAllocation(t *testing.T) {
 	assert.Assert(t, resources.Equals(node.GetAllocatedResource(), resources.Zero), "allocated resource has changed")
 	assert.Assert(t, resources.Equals(node.GetAvailableResource(), expectedAvailable), "avaiable resource has been updated incorrectly")
 
+	// update existing allocation after preemption preserves preempted flag
+	assert.NilError(t, allocUpd.MarkPreempted())
+	updatedRes2 := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 20, "second": 10})
+	allocUpd2 := newForeignAllocation(foreignAlloc1, nodeID1, updatedRes2)
+	prev = node.UpdateForeignAllocation(allocUpd2)
+	assert.Assert(t, prev == allocUpd, "returned previous allocation is different")
+	assert.Assert(t, node.GetAllocation(foreignAlloc1).IsPreempted(), "preempted state should be preserved across foreign allocation update")
+
 	// update non-existing allocation
 	alloc2 := newForeignAllocation(foreignAlloc2, nodeID1, allocRes)
 	prev = node.UpdateForeignAllocation(alloc2)

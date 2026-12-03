@@ -248,6 +248,10 @@ func (m *SchedulerMetrics) AddReleasedContainers(value int) {
 	m.containerAllocation.WithLabelValues(ContainerReleased).Add(float64(value))
 }
 
+func (m *SchedulerMetrics) GetReleasedContainers() (int, error) {
+	return m.getReleasedContainers()
+}
+
 func (m *SchedulerMetrics) getReleasedContainers() (int, error) {
 	metricDto := &dto.Metric{}
 	err := m.containerAllocation.WithLabelValues(ContainerReleased).Write(metricDto)

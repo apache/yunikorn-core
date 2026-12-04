@@ -1359,6 +1359,78 @@ func TestCreateDeepQueueConfig(t *testing.T) {
 	assert.Equal(t, "root.level1.level2.level3.level4.level5", queue.GetQueuePath(), "root.level1.level2.level3.level4.level5 queue not found in partition")
 }
 
+func rootCaseConfig(t *testing.T, rootName string) configs.PartitionConfig {
+	t.Helper()
+	data := `
+partitions:
+  - name: default
+    queues:
+      - name: ` + rootName + `
+        parent: true
+        submitacl: "*"
+        queues:
+          - name: child
+`
+	conf, err := configs.ParseAndValidateConfig([]byte(data))
+	assert.NilError(t, err, "config with root name %s should validate", rootName)
+	return conf.Partitions[0]
+}
+
+func TestNewPartitionRootQueueCase(t *testing.T) {
+	for _, rootName := range []string{"Root", "ROOT"} {
+		t.Run(rootName, func(t *testing.T) {
+			partition, err := newPartitionContext(rootCaseConfig(t, rootName), "test", &ClusterContext{}, false)
+			assert.NilError(t, err, "partition create should not have failed")
+			defer partition.userGroupCache.Stop()
+			assert.Equal(t, partition.root.QueuePath, "root", "partition root queue path not as expected")
+		})
+	}
+}
+
+func TestUpdatePartitionRootQueueCase(t *testing.T) {
+	partition, err := newPartitionContext(rootCaseConfig(t, "root"), "test", &ClusterContext{}, false)
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+
+	err = partition.updatePartitionDetails(rootCaseConfig(t, "ROOT"))
+	assert.NilError(t, err, "partition update should not have failed")
+	assert.Assert(t, partition.GetQueue("root") != nil, "root queue not found after update")
+	assert.Assert(t, partition.GetQueue("root.child") != nil, "child queue not found after update")
+}
+
+func TestPartitionRootQueueCaseLimits(t *testing.T) {
+	user := security.UserGroup{User: "user1"}
+	limited := func(rootName string) configs.PartitionConfig {
+		conf := rootCaseConfig(t, rootName)
+		conf.Queues[0].Limits = []configs.Limit{{
+			Limit:        "root limit",
+			Users:        []string{"user1"},
+			MaxResources: map[string]string{"memory": "10"},
+		}}
+		return conf
+	}
+	expected := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 10})
+
+	setupUGM()
+	defer setupUGM()
+	partition, err := newPartitionContext(limited("ROOT"), "test", &ClusterContext{}, false)
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+	headroom := ugm.GetUserManager().Headroom("root", "app-1", user)
+	assert.Assert(t, resources.Equals(headroom, expected), "limit not applied to root after create: %v", headroom)
+
+	err = partition.updatePartitionDetails(limited("ROOT"))
+	assert.NilError(t, err, "partition update with limit failed")
+	headroom = ugm.GetUserManager().Headroom("root", "app-1", user)
+	assert.Assert(t, resources.Equals(headroom, expected), "limit not kept on reload: %v", headroom)
+
+	// a reload that drops the limit must clear it
+	err = partition.updatePartitionDetails(rootCaseConfig(t, "ROOT"))
+	assert.NilError(t, err, "partition update failed")
+	headroom = ugm.GetUserManager().Headroom("root", "app-1", user)
+	assert.Assert(t, resources.IsZero(headroom), "limit not cleared on reload: %v", headroom)
+}
+
 func TestUpdateQueues(t *testing.T) {
 	tests := []struct {
 		name         string

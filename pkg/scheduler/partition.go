@@ -123,7 +123,7 @@ func (pc *PartitionContext) GetUserGroupResolverType() string {
 // initialPartitionFromConfig initialises a new partition.
 // If the silence flag is set to true, the function will not log queue creation or node sorting policy, update limit settings, or send a queue event.
 func (pc *PartitionContext) initialPartitionFromConfig(conf configs.PartitionConfig, silence bool) error {
-	if len(conf.Queues) == 0 || conf.Queues[0].Name != configs.RootQueue {
+	if len(conf.Queues) == 0 || strings.ToLower(conf.Queues[0].Name) != configs.RootQueue {
 		return fmt.Errorf("partition cannot be created without root queue")
 	}
 
@@ -155,7 +155,7 @@ func (pc *PartitionContext) initialPartitionFromConfig(conf configs.PartitionCon
 
 	// update limit settings: start at the root
 	if !silence {
-		return ugm.GetUserManager().UpdateConfig(queueConf, conf.Queues[0].Name)
+		return ugm.GetUserManager().UpdateConfig(queueConf, configs.RootQueue)
 	}
 	return nil
 }
@@ -185,7 +185,7 @@ func (pc *PartitionContext) updatePreemption(conf configs.PartitionConfig) {
 func (pc *PartitionContext) updatePartitionDetails(conf configs.PartitionConfig) error {
 	// the following piece of code (before pc.Lock()) must be performed without locking
 	// to avoid lock order differences between PartitionContext and AppPlacementManager
-	if len(conf.Queues) == 0 || conf.Queues[0].Name != configs.RootQueue {
+	if len(conf.Queues) == 0 || strings.ToLower(conf.Queues[0].Name) != configs.RootQueue {
 		return fmt.Errorf("partition cannot be created without root queue")
 	}
 	log.Log(log.SchedPartition).Info("Updating placement manager rules on config reload")
@@ -213,7 +213,7 @@ func (pc *PartitionContext) updatePartitionDetails(conf configs.PartitionConfig)
 		return err
 	}
 	// update limit settings: start at the root
-	return ugm.GetUserManager().UpdateConfig(queueConf, conf.Queues[0].Name)
+	return ugm.GetUserManager().UpdateConfig(queueConf, configs.RootQueue)
 }
 
 // Process the config structure and create a queue info tree for this partition.

@@ -2204,3 +2204,33 @@ func TestEnsureGroupTrackerForAppRemovedUserTracker(t *testing.T) {
 		assert.Assert(t, userTracker.hasGroupForApp("app-1"))
 	})
 }
+
+// One goroutine allocates and fully releases an application while another checks new applications
+// of the same user in the same queue; the release removes the user tracker.
+func TestEnsureGroupTrackerForAppConcurrentRemoval(t *testing.T) {
+	manager := newManager()
+	user := security.UserGroup{User: "user1", Groups: []string{"group1"}}
+	usage := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1})
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer close(stop)
+		for range 2000 {
+			manager.IncreaseTrackedResource(queuePathLeaf, "app-A", usage, user)
+			manager.DecreaseTrackedResource(queuePathLeaf, "app-A", usage, user, true)
+		}
+	})
+	wg.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			appID := "app-B-" + strconv.Itoa(i)
+			manager.CanRunApp(queuePathLeaf, appID, user)
+			manager.Headroom(queuePathLeaf, appID, user)
+		}
+	})
+	wg.Wait()
+}

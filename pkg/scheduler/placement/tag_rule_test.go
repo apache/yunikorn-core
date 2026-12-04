@@ -111,6 +111,20 @@ func TestTagRulePlace(t *testing.T) {
 		t.Errorf("tag rule placed in queue that does not exists '%s', err %v", queue, err)
 	}
 
+	// tag value with a trailing dot after root is not qualified
+	conf.Create = true
+	tr, err = newRule(conf)
+	assert.NilError(t, err)
+	tags = map[string]string{"label1": "root."}
+	appInfo = newApplication("app1", "default", "ignored", user, tags, nil, "")
+	queue, err = tr.placeApplication(appInfo, queueFunc)
+	if queue != "root.root_dot_" || err != nil {
+		t.Errorf("tag rule placed app in incorrect queue '%s', error %v", queue, err)
+	}
+	conf.Create = false
+	tr, err = newRule(conf)
+	assert.NilError(t, err)
+
 	// tag queue fully qualified
 	tags = map[string]string{"label1": "root.testparent.testchild"}
 	appInfo = newApplication("app1", "default", "ignored", user, tags, nil, "")
@@ -309,7 +323,7 @@ func TestTagRuleParent(t *testing.T) {
 		t.Errorf("tag rule placed app in incorrect queue '%s', err %v", queue, err)
 	}
 
-	// parent name not has prefix
+	// parent fixed rule named root creates root.root
 	conf = configs.PlacementRule{
 		Name:   "tag",
 		Value:  "label2",
@@ -319,8 +333,9 @@ func TestTagRuleParent(t *testing.T) {
 			Value:  "label2",
 			Create: true,
 			Parent: &configs.PlacementRule{
-				Name:  "fixed",
-				Value: "root",
+				Name:   "fixed",
+				Value:  "root",
+				Create: true,
 			},
 		},
 	}

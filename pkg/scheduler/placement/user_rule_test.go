@@ -218,8 +218,9 @@ func TestUserRuleParent(t *testing.T) {
 		Name:   "user",
 		Create: true,
 		Parent: &configs.PlacementRule{
-			Name:  "fixed",
-			Value: "root",
+			Name:   "fixed",
+			Value:  "root",
+			Create: true,
 		},
 	}
 	ur, err = newRule(conf)

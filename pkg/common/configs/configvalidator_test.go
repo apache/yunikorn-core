@@ -523,6 +523,25 @@ func TestCheckPlacementRules(t *testing.T) {
 	path, _, _, err := getLongestStaticPath(conf.PlacementRules[0])
 	assert.NilError(t, err)
 	assert.Equal(t, "root.admins.rootx", path)
+
+	staticPathTests := []struct {
+		name     string
+		rule     PlacementRule
+		expected string
+	}{
+		{"bare root is an ordinary name", PlacementRule{Name: "fixed", Value: "root", Create: true}, "root.root"},
+		{"bare root under a qualified parent", PlacementRule{Name: "fixed", Value: "root", Create: true, Parent: &PlacementRule{Name: "fixed", Value: "root.test"}}, "root.test.root"},
+		{"value starting with root without a parent", PlacementRule{Name: "fixed", Value: "rootx", Create: true}, "root.rootx"},
+	}
+	for _, tc := range staticPathTests {
+		t.Run(tc.name, func(t *testing.T) {
+			conf.PlacementRules = []PlacementRule{tc.rule}
+			assert.NilError(t, checkPlacementRules(conf))
+			path, _, _, pathErr := getLongestStaticPath(tc.rule)
+			assert.NilError(t, pathErr)
+			assert.Equal(t, tc.expected, path)
+		})
+	}
 }
 
 func createQueueConfig() []QueueConfig {

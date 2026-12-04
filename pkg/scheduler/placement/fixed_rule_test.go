@@ -58,7 +58,7 @@ func TestFixedRule(t *testing.T) {
 	if err == nil || fr != nil {
 		t.Errorf("fixed rule create did not fail with parent rule and qualified child queue name, err 'nil', rule: %v", fr)
 	}
-	for value, qualified := range map[string]bool{"rootx": false, "root": true, "root.a": true} {
+	for value, qualified := range map[string]bool{"root": false, "root.a": true, "rootx": false} {
 		conf = configs.PlacementRule{Name: "fixed", Value: value}
 		fr, err = newRule(conf)
 		assert.NilError(t, err, "fixed rule create failed for value %s", value)
@@ -66,6 +66,15 @@ func TestFixedRule(t *testing.T) {
 		assert.Assert(t, ok, "unexpected rule type for value %s", value)
 		assert.Equal(t, qualified, fixed.qualified, "unexpected qualified state for value %s", value)
 	}
+	// a bare root is an ordinary name and can have a parent
+	conf = configs.PlacementRule{
+		Name:   "fixed",
+		Value:  "root",
+		Parent: &configs.PlacementRule{Name: "fixed", Value: "root.test"},
+	}
+	fr, err = newRule(conf)
+	assert.NilError(t, err, "fixed rule root with a parent rule failed")
+	assert.Assert(t, fr != nil)
 }
 
 func TestFixedRulePlace(t *testing.T) {
@@ -88,6 +97,9 @@ func TestFixedRulePlace(t *testing.T) {
 		{"fixed queue that exists directly under the root", "root.testqueue", configs.PlacementRule{Name: "fixed", Value: "testqueue"}, true},
 		{"fixed queue that exists directly in hierarchy", "root.testparent.testchild", configs.PlacementRule{Name: "fixed", Value: "testparent.testchild"}, true},
 		{"fixed queue starting with root is not qualified", "root.rootx", configs.PlacementRule{Name: "fixed", Value: "rootx", Create: true}, true},
+		{"fixed queue named root is not qualified", "root.root", configs.PlacementRule{Name: "fixed", Value: "root", Create: true}, true},
+		{"fixed queue named root with a qualified parent", "root.test.root", configs.PlacementRule{Name: "fixed", Value: "root", Create: true, Parent: &configs.PlacementRule{Name: "fixed", Value: "root.test", Create: true}}, true},
+		{"fixed queue qualified below root", "root.a", configs.PlacementRule{Name: "fixed", Value: "root.a", Create: true}, true},
 		{"fixed queue that does not exists", "root.newqueue", configs.PlacementRule{Name: "fixed", Value: "newqueue", Create: true}, true},
 		{"place in a parent queue should not fail: failure happens on create in this case", "root.testparent", configs.PlacementRule{Name: "fixed", Value: "root.testparent"}, true},
 		{"place in a child using a parent", "root.testparent.testchild", configs.PlacementRule{Name: "fixed", Value: "testchild", Parent: &configs.PlacementRule{Name: "fixed", Value: "testparent"}}, true},
@@ -259,8 +271,9 @@ func TestFixedRuleParent(t *testing.T) {
 		Value:  "testchild",
 		Create: true,
 		Parent: &configs.PlacementRule{
-			Name:  "fixed",
-			Value: "root",
+			Name:   "fixed",
+			Value:  "root",
+			Create: true,
 		},
 	}
 	fr, err = newRule(conf)
@@ -269,7 +282,7 @@ func TestFixedRuleParent(t *testing.T) {
 	}
 	queue, err = fr.placeApplication(app, queueFunc)
 	if queue != "root.root.testchild" || err != nil {
-		t.Errorf("fixed rule with parent declared as leaf should have failed '%s', error %v", queue, err)
+		t.Errorf("fixed rule with parent named root placed app in incorrect queue '%s', error %v", queue, err)
 	}
 }
 

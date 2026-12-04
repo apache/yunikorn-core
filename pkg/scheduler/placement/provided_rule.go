@@ -87,7 +87,7 @@ func (pr *providedRule) placeApplication(app *objects.Application, queueFn func(
 	var err error
 
 	// fully qualified queue, do not run the parent rule
-	if strings.HasPrefix(queueName, configs.RootQueue+configs.DOT) {
+	if isQualified(queueName) {
 		parts := strings.SplitSeq(queueName, configs.DOT)
 		for part := range parts {
 			if err = configs.IsQueueNameValid(part); err != nil {

@@ -20,6 +20,7 @@ package objects
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 	"sort"
@@ -427,42 +428,13 @@ func BenchmarkSortQueues(b *testing.B) {
 	}
 }
 
-func TestSortAppsNoPending(t *testing.T) {
-	var list []*Application
-
-	res := resources.NewResourceFromMap(map[string]resources.Quantity{
-		"vcore": resources.Quantity(100)})
-	input := make(map[string]*Application, 4)
-	for i := range 2 {
-		num := strconv.Itoa(i)
-		appID := "app-" + num
-		app := newApplication(appID, "partition", "queue")
-		input[appID] = app
+// sortApps builds the keys as the queue does and sorts them.
+func sortApps(apps []*Application, sortType policies.SortPolicy, considerPriority bool, total *resources.Resource) []*Application {
+	keys := make([]appSortKey, 0, len(apps))
+	for _, app := range apps {
+		keys = append(keys, app.sortKey(total, sortType == policies.FairSortPolicy))
 	}
-
-	// no apps with pending resources should come back empty
-	list = sortApplications(input, policies.FairSortPolicy, false, nil)
-	assertAppListLength(t, list, []string{}, "fair no pending")
-	list = sortApplications(input, policies.FairSortPolicy, true, nil)
-	assertAppListLength(t, list, []string{}, "fair no pending - priority")
-
-	list = sortApplications(input, policies.FifoSortPolicy, false, nil)
-	assertAppListLength(t, list, []string{}, "fifo no pending")
-	list = sortApplications(input, policies.FifoSortPolicy, true, nil)
-	assertAppListLength(t, list, []string{}, "fifo no pending - priority")
-
-	// set one app with pending
-	appID := "app-1"
-	input[appID].pending = res
-	list = sortApplications(input, policies.FairSortPolicy, false, nil)
-	assertAppListLength(t, list, []string{appID}, "fair one pending")
-	list = sortApplications(input, policies.FairSortPolicy, true, nil)
-	assertAppListLength(t, list, []string{appID}, "fair one pending - priority")
-
-	list = sortApplications(input, policies.FifoSortPolicy, false, nil)
-	assertAppListLength(t, list, []string{appID}, "fifo one pending")
-	list = sortApplications(input, policies.FifoSortPolicy, true, nil)
-	assertAppListLength(t, list, []string{appID}, "fifo one pending - priority")
+	return sortApplications(keys, sortType, considerPriority)
 }
 
 func TestSortAppsFifo(t *testing.T) {
@@ -482,14 +454,14 @@ func TestSortAppsFifo(t *testing.T) {
 	}
 
 	// fifo - apps should come back in order created 0, 1, 2, 3
-	list = sortApplications(input, policies.FifoSortPolicy, false, nil)
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FifoSortPolicy, false, nil)
 	assertAppList(t, list, []int{0, 1, 2, 3}, "fifo simple")
 
 	input["app-1"].askMaxPriority = 3
 	input["app-3"].askMaxPriority = 5
 	input["app-2"].submissionTime = input["app-3"].submissionTime
 	input["app-1"].submissionTime = input["app-3"].submissionTime
-	list = sortApplications(input, policies.FifoSortPolicy, false, nil)
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FifoSortPolicy, false, nil)
 	/*
 	* apps order: 0, 3, 1, 2
 	* the resultType of app index is [0, 2, 3, 1]
@@ -520,7 +492,7 @@ func TestSortAppsPriorityFifo(t *testing.T) {
 	input["app-3"].askMaxPriority = 4
 
 	// priority - apps should come back in order 1, 3, 0, 2
-	list = sortApplications(input, policies.FifoSortPolicy, true, nil)
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FifoSortPolicy, true, nil)
 	assertAppList(t, list, []int{2, 0, 3, 1}, "fifo simple")
 }
 
@@ -539,27 +511,27 @@ func TestSortAppsFair(t *testing.T) {
 	}
 	// nil resource: usage based sorting
 	// apps should come back in order: 0, 1, 2, 3
-	list := sortApplications(input, policies.FairSortPolicy, false, nil)
+	list := sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, false, nil)
 	assertAppList(t, list, []int{0, 1, 2, 3}, "nil total")
 
 	// apps should come back in order: 0, 1, 2, 3
-	list = sortApplications(input, policies.FairSortPolicy, false, resources.Multiply(res, 0))
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, false, resources.Multiply(res, 0))
 	assertAppList(t, list, []int{0, 1, 2, 3}, "zero total")
 
 	// apps should come back in order: 0, 1, 2, 3
-	list = sortApplications(input, policies.FairSortPolicy, false, resources.Multiply(res, 5))
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, false, resources.Multiply(res, 5))
 	assertAppList(t, list, []int{0, 1, 2, 3}, "no alloc, set total")
 
 	// update allocated resource for app-1
 	input["app-1"].allocatedResource = resources.Multiply(res, 10)
 	// apps should come back in order: 0, 2, 3, 1
-	list = sortApplications(input, policies.FairSortPolicy, false, resources.Multiply(res, 5))
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, false, resources.Multiply(res, 5))
 	assertAppList(t, list, []int{0, 3, 1, 2}, "app-1 allocated")
 
 	// update allocated resource for app-3 to negative (move to head of the list)
 	input["app-3"].allocatedResource = resources.Multiply(res, -10)
 	// apps should come back in order: 3, 0, 2, 1
-	list = sortApplications(input, policies.FairSortPolicy, false, resources.Multiply(res, 5))
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, false, resources.Multiply(res, 5))
 	assertAppList(t, list, []int{1, 3, 2, 0}, "app-1 & app-3 allocated")
 
 	// update allocated resource for app-3 & app-1 where priority of app-3 is higher
@@ -567,7 +539,7 @@ func TestSortAppsFair(t *testing.T) {
 	input["app-1"].askMaxPriority = 2
 	input["app-3"].allocatedResource = resources.Multiply(res, 10)
 	input["app-3"].askMaxPriority = 3
-	list = sortApplications(input, policies.FairSortPolicy, false, resources.Multiply(res, 5))
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, false, resources.Multiply(res, 5))
 	/*
 	*  expected apps order: 0, 2, 3, 1 means
 	*  So resultType of apps indexs is [0, 3, 1, 2]
@@ -595,31 +567,31 @@ func TestSortAppsPriorityFair(t *testing.T) {
 
 	// nil resource: priority then usage based sorting
 	// apps should come back in order: 1, 0, 2, 3
-	list := sortApplications(input, policies.FairSortPolicy, true, nil)
+	list := sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, true, nil)
 	assertAppList(t, list, []int{1, 0, 2, 3}, "nil total")
 
 	// apps should come back in order: 1, 0, 2, 3
-	list = sortApplications(input, policies.FairSortPolicy, true, resources.Multiply(res, 0))
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, true, resources.Multiply(res, 0))
 	assertAppList(t, list, []int{1, 0, 2, 3}, "zero total")
 
 	// apps should come back in order: 1, 0, 2, 3
-	list = sortApplications(input, policies.FairSortPolicy, true, resources.Multiply(res, 5))
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, true, resources.Multiply(res, 5))
 	assertAppList(t, list, []int{1, 0, 2, 3}, "no alloc, set total")
 
 	// update allocated resource for app-2
 	input["app-2"].allocatedResource = resources.Multiply(res, 10)
 	// apps should come back in order: 1, 0, 3, 2
-	list = sortApplications(input, policies.FairSortPolicy, true, resources.Multiply(res, 5))
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, true, resources.Multiply(res, 5))
 	assertAppList(t, list, []int{1, 0, 3, 2}, "app-1 allocated")
 
 	// update allocated resource for app-3 to negative (move to head of the list within priority 0)
 	input["app-3"].allocatedResource = resources.Multiply(res, -10)
 	// apps should come back in order: 1, 3, 0, 2
-	list = sortApplications(input, policies.FairSortPolicy, true, resources.Multiply(res, 5))
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FairSortPolicy, true, resources.Multiply(res, 5))
 	assertAppList(t, list, []int{2, 0, 3, 1}, "app-1 & app-3 allocated")
 }
 
-// sortApplications builds the list from a map, so the input order of the sort changes per run.
+// The queue builds the list from a map, so the input order of the sort changes per run.
 // Sort a fixed list in both orders to make sure the first check of each sorter runs on both sides.
 func TestSortAppsPriorityInputOrder(t *testing.T) {
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{
@@ -640,13 +612,13 @@ func TestSortAppsPriorityInputOrder(t *testing.T) {
 		expected []string
 	}{
 		{"priority and fairness", func(apps []*Application) []*Application {
-			return sortFilteredApplications(apps, policies.FairSortPolicy, true, nil)
+			return sortApps(apps, policies.FairSortPolicy, true, nil)
 		}, []string{"app-high", "app-low"}},
 		{"priority and submission time", func(apps []*Application) []*Application {
-			return sortFilteredApplications(apps, policies.FifoSortPolicy, true, nil)
+			return sortApps(apps, policies.FifoSortPolicy, true, nil)
 		}, []string{"app-high", "app-low"}},
 		{"submission time and priority", func(apps []*Application) []*Application {
-			return sortFilteredApplications(apps, policies.FifoSortPolicy, false, nil)
+			return sortApps(apps, policies.FifoSortPolicy, false, nil)
 		}, []string{"app-low", "app-high"}},
 	}
 	for _, tt := range tests {
@@ -702,7 +674,7 @@ func TestSortAppsTieOrder(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			for perm, input := range orders {
-				list := sortFilteredApplications(input, tt.sortType, tt.considerPriority, nil)
+				list := sortApps(input, tt.sortType, tt.considerPriority, nil)
 				assertAppListLength(t, list, expected, fmt.Sprintf("%s, permutation %d", tt.name, perm))
 			}
 		})
@@ -752,7 +724,7 @@ func TestSortBySubmissionTime(t *testing.T) {
 		input[appID] = app
 	}
 
-	list = sortApplications(input, policies.FifoSortPolicy, true, nil)
+	list = sortApps(slices.Collect(maps.Values(input)), policies.FifoSortPolicy, true, nil)
 	assertAppList(t, list, []int{3, 2, 1, 0}, "sort by submission time")
 }
 
@@ -887,7 +859,7 @@ func TestSortApplicationsKeyEquivalence(t *testing.T) {
 						return strings.Compare(l.ApplicationID, r.ApplicationID)
 					})
 					expected := refSortApplications(preSorted, variant.sortType, variant.considerPriority, total.total)
-					sorted := sortFilteredApplications(input, variant.sortType, variant.considerPriority, total.total)
+					sorted := sortApps(input, variant.sortType, variant.considerPriority, total.total)
 					assert.Equal(t, strings.Join(appIDs(sorted), ","), strings.Join(appIDs(expected), ","),
 						"order differs for %s, shuffle %d", total.name, shuffle)
 				}
@@ -921,18 +893,18 @@ func BenchmarkSortApplications(b *testing.B) {
 	for _, fixture := range fixtures {
 		for _, count := range []int{100, 1000, 10000} {
 			rng := rand.New(rand.NewSource(42)) //nolint:gosec // deterministic PRNG is the point: the same apps every run
-			input := make(map[string]*Application, count)
+			input := make([]*Application, 0, count)
 			for index, app := range newSortInputApps(rng, count) {
 				if fixture.adjust != nil {
 					fixture.adjust(app, index)
 				}
 				app.allocatedResource = resources.Add(app.allocatedResource, pending)
 				app.pending = pending
-				input[app.ApplicationID] = app
+				input = append(input, app)
 			}
 			b.Run(fmt.Sprintf("%s-%d", fixture.name, count), func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
-					sortApplications(input, fixture.sortType, false, total)
+					sortApps(input, fixture.sortType, false, total)
 				}
 			})
 		}

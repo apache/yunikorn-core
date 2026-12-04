@@ -37,14 +37,13 @@ import (
 // StartService() and Stop() must not cause panic
 func TestSimpleStartAndStop(t *testing.T) {
 	Init()
-	eventSystem, ok := GetEventSystem().(*EventSystemImpl)
-	assert.Assert(t, ok, "expected an EventSystemImpl")
+	eventSystem := GetEventSystem()
 	// adding event to stopped eventSystem does not cause panic
 	eventSystem.AddEvent(nil)
 	time.Sleep(10 * time.Millisecond) // tiny sleep to yield
 	before := runtime.NumGoroutine()
 	eventSystem.StartService()
-	defer eventSystem.StopAndCleanConfigMapCallback()
+	defer eventSystem.Stop()
 	after := runtime.NumGoroutine()
 	assert.Equal(t, before+2, after, "expected 2 new go routines: handler and publisher")
 	// add an event
@@ -65,7 +64,7 @@ func TestSingleEventStoredCorrectly(t *testing.T) {
 	assert.Assert(t, ok, "expected an EventSystemImpl")
 	// don't run publisher, because it can collect the event while we're waiting
 	eventSystem.StartServiceWithPublisher(false)
-	defer eventSystem.StopAndCleanConfigMapCallback()
+	defer eventSystem.Stop()
 
 	event := si.EventRecord{
 		Type:        si.EventRecord_REQUEST,
@@ -98,7 +97,7 @@ func TestGetEvents(t *testing.T) {
 	eventSystem, ok := GetEventSystem().(*EventSystemImpl)
 	assert.Assert(t, ok, "expected an EventSystemImpl")
 	eventSystem.StartServiceWithPublisher(false)
-	defer eventSystem.StopAndCleanConfigMapCallback()
+	defer eventSystem.Stop()
 
 	for i := range 10 {
 		event := &si.EventRecord{
@@ -125,13 +124,30 @@ func TestGetEvents(t *testing.T) {
 
 func TestConfigUpdate(t *testing.T) {
 	configs.SetConfigMap(map[string]string{})
-	defer configs.SetConfigMap(map[string]string{})
 
 	Init()
 	eventSystem, ok := GetEventSystem().(*EventSystemImpl)
 	assert.Assert(t, ok, "expected an EventSystemImpl")
 	eventSystem.StartService()
-	defer eventSystem.StopAndCleanConfigMapCallback()
+	// the callback restarts asynchronously on a tracking change: wait for the new publisher before Stop()
+	publisher := func() *eventPublisher {
+		eventSystem.RLock()
+		defer eventSystem.RUnlock()
+		return eventSystem.publisher
+	}
+	waitRestart := func(old *eventPublisher) error {
+		return common.WaitForCondition(10*time.Millisecond, 5*time.Second, func() bool {
+			p := publisher()
+			return p != nil && p != old
+		})
+	}
+	defer func() {
+		old := publisher()
+		configs.SetConfigMap(map[string]string{})
+		assert.Check(t, waitRestart(old) == nil, "event system did not restart")
+		eventSystem.Stop()
+	}()
+	initial := publisher()
 
 	assert.Assert(t, eventSystem.IsEventTrackingEnabled())
 	assert.Equal(t, eventSystem.getRingBufferCapacity(), uint64(configs.DefaultEventRingBufferCapacity))
@@ -154,58 +170,18 @@ func TestConfigUpdate(t *testing.T) {
 		},
 	)
 	assert.NilError(t, err, "timed out waiting for config refresh")
+	assert.NilError(t, waitRestart(initial), "event system did not restart")
 
 	assert.Equal(t, eventSystem.getRingBufferCapacity(), newRingBufferCapacity)
 	assert.Equal(t, eventSystem.getRequestCapacity(), newRequestCapacity)
 	assert.Equal(t, eventSystem.eventBuffer.capacity, newRingBufferCapacity)
 }
 
-// a plain Stop() keeps the config callback, so a config change restarts the stopped instance
-func TestStopAndCleanConfigMapCallback(t *testing.T) {
-	trackingOff := map[string]string{configs.CMEventTrackingEnabled: "false"}
-	restarted := func(eventSystem *EventSystemImpl) bool {
-		err := common.WaitForCondition(10*time.Millisecond, time.Second, func() bool {
-			return !eventSystem.stopped.Load()
-		})
-		return err == nil
-	}
-
-	// instances created in the same second share an id: finish each subtest before the next Init()
-	t.Run("Stop", func(t *testing.T) {
-		configs.SetConfigMap(map[string]string{})
-		defer configs.SetConfigMap(map[string]string{})
-		Init()
-		eventSystem, ok := GetEventSystem().(*EventSystemImpl)
-		assert.Assert(t, ok, "expected an EventSystemImpl")
-		defer configs.RemoveConfigMapCallback(eventSystem.eventSystemId)
-		eventSystem.StartService()
-		eventSystem.Stop()
-
-		configs.SetConfigMap(trackingOff)
-		assert.Assert(t, restarted(eventSystem), "expected the config change to restart the instance")
-		eventSystem.Stop()
-	})
-
-	t.Run("StopAndCleanConfigMapCallback", func(t *testing.T) {
-		configs.SetConfigMap(map[string]string{})
-		defer configs.SetConfigMap(map[string]string{})
-		Init()
-		eventSystem, ok := GetEventSystem().(*EventSystemImpl)
-		assert.Assert(t, ok, "expected an EventSystemImpl")
-		eventSystem.StartService()
-		eventSystem.StopAndCleanConfigMapCallback()
-
-		configs.SetConfigMap(trackingOff)
-		assert.Assert(t, !restarted(eventSystem), "expected the instance to stay stopped")
-	})
-}
-
 func TestEventStreaming(t *testing.T) {
 	Init()
-	eventSystem, ok := GetEventSystem().(*EventSystemImpl)
-	assert.Assert(t, ok, "expected an EventSystemImpl")
+	eventSystem := GetEventSystem()
 	eventSystem.StartService()
-	defer eventSystem.StopAndCleanConfigMapCallback()
+	defer eventSystem.Stop()
 
 	stream := eventSystem.CreateEventStream("test", 10)
 	defer eventSystem.RemoveStream(stream)
@@ -310,7 +286,7 @@ func TestAddEventConcurrentStop(t *testing.T) {
 	eventSystem, ok := GetEventSystem().(*EventSystemImpl)
 	assert.Assert(t, ok, "expected an EventSystemImpl")
 	eventSystem.StartServiceWithPublisher(false)
-	defer eventSystem.StopAndCleanConfigMapCallback()
+	defer eventSystem.Stop()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -341,7 +317,7 @@ func TestAddEventAfterRestart(t *testing.T) {
 	assert.Assert(t, ok, "expected an EventSystemImpl")
 	metrics.GetEventMetrics().Reset()
 	eventSystem.StartServiceWithPublisher(false)
-	defer eventSystem.StopAndCleanConfigMapCallback()
+	defer eventSystem.Stop()
 
 	var wg sync.WaitGroup
 	wg.Add(2)

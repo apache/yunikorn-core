@@ -181,7 +181,7 @@ func TestContext_AddNode(t *testing.T) {
 		events.Init()
 		eventSystem := events.GetEventSystem().(*events.EventSystemImpl) //nolint:errcheck
 		eventSystem.StartServiceWithPublisher(false)
-		defer eventSystem.StopAndCleanConfigMapCallback()
+		defer eventSystem.Stop()
 
 		context := createTestContext(t, pName)
 		// stop the context background processes

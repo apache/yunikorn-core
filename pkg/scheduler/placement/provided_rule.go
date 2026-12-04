@@ -33,9 +33,9 @@ import (
 )
 
 // A rule to place an application based on the queue provided by the user on submission.
-// If the queue provided is fully qualified, starts with "root.", the parent rule is skipped and the queue is created as
-// provided. If the queue is not qualified all "." characters will be replaced and the parent rule run before making the
-// queue name fully qualified.
+// If the queue provided is fully qualified, "root." followed by a queue name, the parent rule is skipped and the queue
+// is created as provided. If the queue is not qualified all "." characters will be replaced and the parent rule run
+// before making the queue name fully qualified.
 type providedRule struct {
 	basicRule
 }

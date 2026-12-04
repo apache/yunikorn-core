@@ -265,7 +265,7 @@ func TestFixedRuleParent(t *testing.T) {
 		t.Errorf("fixed rule with parent declared as leaf should have failed '%s', error %v", queue, err)
 	}
 
-	// parent name not has prefix
+	// parent fixed rule named root creates root.root
 	conf = configs.PlacementRule{
 		Name:   "fixed",
 		Value:  "testchild",

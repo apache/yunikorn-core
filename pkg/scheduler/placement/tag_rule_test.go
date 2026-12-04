@@ -323,7 +323,7 @@ func TestTagRuleParent(t *testing.T) {
 		t.Errorf("tag rule placed app in incorrect queue '%s', err %v", queue, err)
 	}
 
-	// parent name not has prefix
+	// parent fixed rule named root creates root.root
 	conf = configs.PlacementRule{
 		Name:   "tag",
 		Value:  "label2",

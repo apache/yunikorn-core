@@ -299,7 +299,7 @@ func TestProvidedRuleParent(t *testing.T) {
 		t.Errorf("provided rule placed app in incorrect queue '%s', err %v", queue, err)
 	}
 
-	// parent name not has prefix
+	// parent fixed rule named root creates root.root
 	conf = configs.PlacementRule{
 		Name:   "provided",
 		Create: true,

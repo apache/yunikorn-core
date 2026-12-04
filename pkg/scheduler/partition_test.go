@@ -5778,6 +5778,49 @@ func TestForeignAllocation(t *testing.T) {
 	assert.Equal(t, 0, len(node.GetYunikornAllocations()))
 }
 
+// TestForeignAllocationMarkPreemptedError tests the error handling when marking a released allocation as preempted
+func TestForeignAllocationMarkPreemptedError(t *testing.T) {
+	setupUGM()
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+	nodeRes := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
+	node := newNodeMaxResource(nodeID1, nodeRes)
+	err = partition.AddNode(node)
+	assert.NilError(t, err)
+
+	allocRes := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1})
+	req := newForeignAllocation(foreignAlloc1, nodeID1, allocRes)
+	reqCreated, allocCreated, err := partition.UpdateAllocation(req)
+	assert.Assert(t, !reqCreated)
+	assert.Assert(t, allocCreated)
+	assert.NilError(t, err)
+	assert.Equal(t, 1, len(partition.foreignAllocs))
+
+	// Mark the first allocation as preempted
+	assert.NilError(t, req.MarkPreempted())
+	assert.Assert(t, req.IsPreempted(), "allocation should be marked as preempted")
+
+	// Create an update allocation that will be marked as released
+	// (simulating an edge case where the new allocation is already released)
+	updateRes := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 2})
+	updateReq := newForeignAllocation(foreignAlloc1, nodeID1, updateRes)
+	// Mark the update allocation as released before updating
+	assert.NilError(t, updateReq.SetReleased(true))
+
+	// When UpdateAllocation is called with the preempted existing allocation and
+	// a released new allocation, getOrStoreForeignAlloc will try to MarkPreempted
+	// on the new allocation, which will fail gracefully with an error
+	reqCreated, allocCreated, err = partition.UpdateAllocation(updateReq)
+	assert.Assert(t, !reqCreated)
+	assert.Assert(t, !allocCreated)
+	assert.NilError(t, err, "UpdateAllocation should not error even if MarkPreempted fails")
+
+	// The foreign allocation in the partition map should still be updated to the new one
+	// even though MarkPreempted failed
+	assert.Assert(t, partition.foreignAllocs[foreignAlloc1] == updateReq, "partition foreignAllocs map should be updated with new allocation")
+}
+
 func TestAppSchedulingOrderFIFO(t *testing.T) {
 	setupUGM()
 	partition, err := newBasePartition()

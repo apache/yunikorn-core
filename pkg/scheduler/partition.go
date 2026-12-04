@@ -940,6 +940,8 @@ func (pc *PartitionContext) removeNodeAllocations(node *objects.Node) ([]*object
 			}
 		}
 		// check allocations on the app
+		// the ask must stay, allocate() needs it to unwind an allocation in progress
+		// UpdateAllocation() replaces it when shim adds the allocation back for a pod that survived the node removal
 		if app.RemoveAllocation(allocationKey, si.TerminationType_UNKNOWN_TERMINATION_TYPE) == nil {
 			log.Log(log.SchedPartition).Info("allocation is not found, skipping while removing the node",
 				zap.String("allocationKey", allocationKey),

@@ -124,13 +124,30 @@ func TestGetEvents(t *testing.T) {
 
 func TestConfigUpdate(t *testing.T) {
 	configs.SetConfigMap(map[string]string{})
-	defer configs.SetConfigMap(map[string]string{})
 
 	Init()
 	eventSystem, ok := GetEventSystem().(*EventSystemImpl)
 	assert.Assert(t, ok, "expected an EventSystemImpl")
 	eventSystem.StartService()
-	defer eventSystem.Stop()
+	// the callback restarts asynchronously on a tracking change: wait for the new publisher before Stop()
+	publisher := func() *eventPublisher {
+		eventSystem.RLock()
+		defer eventSystem.RUnlock()
+		return eventSystem.publisher
+	}
+	waitRestart := func(old *eventPublisher) error {
+		return common.WaitForCondition(10*time.Millisecond, 5*time.Second, func() bool {
+			p := publisher()
+			return p != nil && p != old
+		})
+	}
+	defer func() {
+		old := publisher()
+		configs.SetConfigMap(map[string]string{})
+		assert.Check(t, waitRestart(old) == nil, "event system did not restart")
+		eventSystem.Stop()
+	}()
+	initial := publisher()
 
 	assert.Assert(t, eventSystem.IsEventTrackingEnabled())
 	assert.Equal(t, eventSystem.getRingBufferCapacity(), uint64(configs.DefaultEventRingBufferCapacity))
@@ -153,6 +170,7 @@ func TestConfigUpdate(t *testing.T) {
 		},
 	)
 	assert.NilError(t, err, "timed out waiting for config refresh")
+	assert.NilError(t, waitRestart(initial), "event system did not restart")
 
 	assert.Equal(t, eventSystem.getRingBufferCapacity(), newRingBufferCapacity)
 	assert.Equal(t, eventSystem.getRequestCapacity(), newRequestCapacity)

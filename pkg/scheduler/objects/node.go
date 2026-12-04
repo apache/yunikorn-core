@@ -387,6 +387,13 @@ func (sn *Node) UpdateForeignAllocation(alloc *Allocation) *Allocation {
 			zap.String("allocationKey", key))
 		return nil
 	}
+	if existing.IsPreempted() {
+		if err := alloc.MarkPreempted(); err != nil {
+			log.Log(log.SchedNode).Debug("failed to preserve preempted state on foreign allocation update",
+				zap.String("allocationKey", key),
+				zap.Error(err))
+		}
+	}
 
 	existingResource := existing.GetAllocatedResource().Clone()
 	newResource := alloc.GetAllocatedResource().Clone()

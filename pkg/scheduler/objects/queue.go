@@ -1227,7 +1227,7 @@ func (sq *Queue) removeChildQueue(name string) {
 }
 
 // addChildQueue add a child queue to this queue.
-// note: both child.isLeaf and child.isManaged must be already configured
+// note: child.isLeaf, child.isManaged and child.QueuePath must be already configured
 func (sq *Queue) addChildQueue(child *Queue) error {
 	sq.Lock()
 	defer sq.Unlock()
@@ -1243,8 +1243,8 @@ func (sq *Queue) addChildQueue(child *Queue) error {
 	sq.childPriorities[child.Name] = child.getCurrentPriority()
 
 	if child.isLeaf {
-		// managed (configured) leaf queue can't use template
-		if child.isManaged {
+		// managed (configured) leaf queue and the recovery queue can't use template
+		if child.isManaged || common.IsRecoveryQueue(child.QueuePath) {
 			return nil
 		}
 		// try to use template if it is not nil

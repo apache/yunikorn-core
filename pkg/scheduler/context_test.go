@@ -216,17 +216,24 @@ func TestContext_AddNode(t *testing.T) {
 		assert.Assert(t, node != nil, "node not found on partition")
 		assert.Assert(t, resources.Equals(registered, node.GetCapacity()), "capacity of the registered node changed")
 
-		// only the accepted add may generate a node added event: synctest.Wait returns
-		// after the event system has drained the events into the store
+		// only the accepted add may generate a node added event, and no schedulable
+		// changed event may be emitted when adding a schedulable node or rejecting adds:
+		// synctest.Wait returns after the event system has drained the events into the store
 		synctest.Wait()
 		var added []*si.EventRecord
+		var schedulable []*si.EventRecord
 		for _, record := range eventSystem.Store.CollectEvents() {
 			if record.Type == si.EventRecord_NODE && record.EventChangeType == si.EventRecord_ADD &&
 				record.EventChangeDetail == si.EventRecord_DETAILS_NONE {
 				added = append(added, record)
 			}
+			if record.Type == si.EventRecord_NODE && record.EventChangeType == si.EventRecord_SET &&
+				record.EventChangeDetail == si.EventRecord_NODE_SCHEDULABLE {
+				schedulable = append(schedulable, record)
+			}
 		}
 		assert.Equal(t, 1, len(added), "expected one node added event")
+		assert.Equal(t, 0, len(schedulable), "expected no node schedulable event for CREATE")
 		assert.Equal(t, n.NodeID, added[0].ObjectID, "node added event for an unexpected node")
 		assert.Assert(t, resources.Equals(registered, resources.NewResourceFromProto(added[0].Resource)),
 			"node added event with an unexpected capacity")
@@ -234,44 +241,82 @@ func TestContext_AddNode(t *testing.T) {
 }
 
 func TestContext_AddNodeDrained(t *testing.T) {
-	context := createTestContext(t, pName)
-	// stop the context background processes
-	defer context.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		events.Init()
+		eventSystem := events.GetEventSystem().(*events.EventSystemImpl) //nolint:errcheck
+		eventSystem.StartServiceWithPublisher(false)
+		defer eventSystem.Stop()
 
-	draining, err := metrics.GetSchedulerMetrics().GetDrainingNodes()
-	assert.NilError(t, err, "failed to get draining node count")
+		context := createTestContext(t, pName)
+		// stop the context background processes
+		defer context.Stop()
 
-	n := &si.NodeInfo{
-		NodeID:              "test-1",
-		Action:              si.NodeInfo_CREATE_DRAIN,
-		Attributes:          map[string]string{"si/node-partition": "unknown"},
-		SchedulableResource: &si.Resource{Resources: map[string]*si.Quantity{"first": {Value: 10}}},
-	}
-	err = context.addNode(n, false)
-	if err == nil {
-		t.Fatalf("unknown node partition should have failed the node add")
-	}
-	n.Attributes = map[string]string{"si/node-partition": pName}
-	err = context.addNode(n, false)
-	assert.NilError(t, err, "unexpected error returned adding node")
-	partition := context.GetPartition(pName)
-	if partition == nil {
-		t.Fatalf("partition should have been found")
-	}
-	assert.Equal(t, 1, len(partition.GetNodes()), "expected node not found on partition")
-	// add same node again should show an error
-	err = context.addNode(n, false)
-	if err == nil {
-		t.Fatalf("existing node addition should have failed")
-	}
-	// verify that node is draining
-	node := partition.GetNode(n.NodeID)
-	assert.Assert(t, node != nil, "node not found in partition")
-	assert.Equal(t, false, node.IsSchedulable(), "node was schedulable and should not be")
-	expectedDraining := draining + 1
-	draining, err = metrics.GetSchedulerMetrics().GetDrainingNodes()
-	assert.NilError(t, err, "failed to get draining node count")
-	assert.Equal(t, expectedDraining, draining, "wrong draining node count")
+		draining, err := metrics.GetSchedulerMetrics().GetDrainingNodes()
+		assert.NilError(t, err, "failed to get draining node count")
+
+		n := &si.NodeInfo{
+			NodeID:              "test-1",
+			Action:              si.NodeInfo_CREATE_DRAIN,
+			Attributes:          map[string]string{"si/node-partition": "unknown"},
+			SchedulableResource: &si.Resource{Resources: map[string]*si.Quantity{"first": {Value: 10}}},
+		}
+		err = context.addNode(n, false)
+		if err == nil {
+			t.Fatalf("unknown node partition should have failed the node add")
+		}
+		n.Attributes = map[string]string{"si/node-partition": pName}
+		err = context.addNode(n, false)
+		assert.NilError(t, err, "unexpected error returned adding node")
+		partition := context.GetPartition(pName)
+		if partition == nil {
+			t.Fatalf("partition should have been found")
+		}
+		assert.Equal(t, 1, len(partition.GetNodes()), "expected node not found on partition")
+		// add same node again (both CREATE_DRAIN and CREATE) should fail and emit no events
+		err = context.addNode(n, false)
+		if err == nil {
+			t.Fatalf("existing node addition should have failed")
+		}
+		nCreate := &si.NodeInfo{
+			NodeID:              "test-1",
+			Action:              si.NodeInfo_CREATE,
+			Attributes:          map[string]string{"si/node-partition": pName},
+			SchedulableResource: &si.Resource{Resources: map[string]*si.Quantity{"first": {Value: 10}}},
+		}
+		err = context.addNode(nCreate, true)
+		if err == nil {
+			t.Fatalf("existing node addition should have failed")
+		}
+		// verify that node is draining
+		node := partition.GetNode(n.NodeID)
+		assert.Assert(t, node != nil, "node not found in partition")
+		assert.Equal(t, false, node.IsSchedulable(), "node was schedulable and should not be")
+		expectedDraining := draining + 1
+		draining, err = metrics.GetSchedulerMetrics().GetDrainingNodes()
+		assert.NilError(t, err, "failed to get draining node count")
+		assert.Equal(t, expectedDraining, draining, "wrong draining node count")
+
+		// decommissioning an already-draining node should not emit another schedulable event
+		context.updateNode(&si.NodeInfo{
+			NodeID:     "test-1",
+			Action:     si.NodeInfo_DECOMISSION,
+			Attributes: map[string]string{"si/node-partition": pName},
+		})
+
+		synctest.Wait()
+		var nodeEvents []*si.EventRecord
+		for _, record := range eventSystem.Store.CollectEvents() {
+			if record.Type == si.EventRecord_NODE {
+				nodeEvents = append(nodeEvents, record)
+			}
+		}
+		assert.Equal(t, 3, len(nodeEvents), "expected add, schedulable=false, and remove events only")
+		assert.Equal(t, si.EventRecord_ADD, nodeEvents[0].EventChangeType)
+		assert.Equal(t, si.EventRecord_SET, nodeEvents[1].EventChangeType)
+		assert.Equal(t, si.EventRecord_NODE_SCHEDULABLE, nodeEvents[1].EventChangeDetail)
+		assert.Equal(t, "schedulable: false", nodeEvents[1].Message)
+		assert.Equal(t, si.EventRecord_REMOVE, nodeEvents[2].EventChangeType)
+	})
 }
 
 func TestContext_AddRMBuildInformation(t *testing.T) {

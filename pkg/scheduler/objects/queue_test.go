@@ -3283,10 +3283,17 @@ func TestNewRecoveryQueue(t *testing.T) {
 	}
 
 	parentConfig := configs.QueueConfig{
-		Name:          "root",
-		Parent:        true,
-		Properties:    map[string]string{configs.ApplicationSortPolicy: "fair"},
-		ChildTemplate: configs.ChildTemplate{Properties: map[string]string{configs.ApplicationSortPolicy: "fair"}},
+		Name:       "root",
+		Parent:     true,
+		Properties: map[string]string{configs.ApplicationSortPolicy: "fair"},
+		ChildTemplate: configs.ChildTemplate{
+			MaxApplications: 2,
+			Properties:      map[string]string{configs.ApplicationSortPolicy: "fair", configs.PriorityOffset: "10"},
+			Resources: configs.Resources{
+				Max:        map[string]string{"vcore": "1"},
+				Guaranteed: map[string]string{"vcore": "500m"},
+			},
+		},
 	}
 	parent, err = NewConfiguredQueue(parentConfig, nil, false, nil)
 	assert.NilError(t, err, "failed to create queue: %v", err)
@@ -3294,6 +3301,12 @@ func TestNewRecoveryQueue(t *testing.T) {
 	assert.NilError(t, err, "failed to create recovery queue: %v", err)
 	assert.Equal(t, common.RecoveryQueueFull, recoveryQueue.GetQueuePath(), "wrong queue name")
 	assert.Equal(t, policies.FifoSortPolicy, recoveryQueue.getSortType(), "wrong sort type")
+	// the recovery queue has no quota: the child template of root must not be applied
+	assert.Assert(t, recoveryQueue.maxResource == nil, "recovery queue should not have a max resource")
+	assert.Assert(t, recoveryQueue.guaranteedResource == nil, "recovery queue should not have a guaranteed resource")
+	assert.Equal(t, uint64(0), recoveryQueue.maxRunningApps, "recovery queue should not have max applications")
+	_, ok := recoveryQueue.GetProperties()[configs.PriorityOffset]
+	assert.Assert(t, !ok, "recovery queue should not have the template properties")
 }
 
 func TestNewDynamicQueueDoesNotCreateRecovery(t *testing.T) {

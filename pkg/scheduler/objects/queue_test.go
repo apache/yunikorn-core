@@ -458,6 +458,23 @@ func TestPriorityCalc(t *testing.T) {
 	assert.Equal(t, leaf.GetCurrentPriority(), configs.MinPriority, "final leaf priority wrong")
 }
 
+func TestPendingResourceIsCopy(t *testing.T) {
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "queue create failed")
+	leaf, err := createManagedQueue(root, "leaf", false, nil)
+	assert.NilError(t, err, "failed to create leaf queue")
+	pending := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10})
+	leaf.pending = pending
+
+	got := leaf.GetPendingResource()
+	got.Resources["vcore"] = 99
+	assert.Equal(t, resources.Quantity(10), leaf.pending.Resources["vcore"], "GetPendingResource result aliases the queue")
+
+	key := leaf.sortKey(nil)
+	key.pending.Resources["vcore"] = 99
+	assert.Equal(t, resources.Quantity(10), leaf.pending.Resources["vcore"], "sortKey pending aliases the queue")
+}
+
 func TestPendingCalc(t *testing.T) {
 	// Reset existing metric storage; otherwise this unit test would get metrics populated by other UTs.
 	// In long run, to make the metrics code more testable, we should pass instantiable Metrics obj to Queue
@@ -859,8 +876,6 @@ func TestSortQueuesFairMaxFollowsQueue(t *testing.T) {
 			// the leaves have no application, so they all sit at the same priority and both
 			// comparators fall through to the share: the setting itself is checked in
 			// TestSortQueuesPrioritySortDispatch.
-			// the input order comes from the children map, so this covers one order per run: the
-			// deterministic cover of every order is TestSortQueuesFairMaxInputOrder
 			assert.Equal(t, "leaf-80,leaf-40,leaf-10", queueNames(parent.sortQueues()), "lowest share must be first")
 		})
 	}
@@ -887,8 +902,7 @@ func TestSortQueuesPrioritySortDispatch(t *testing.T) {
 			for _, child := range parent.GetCopyOfChildren() {
 				child.currentPriority = priority[child.Name]
 			}
-			// both the priorities and the shares are distinct, so neither order depends on the
-			// input order the children map hands over
+			// both the priorities and the shares are distinct, so neither order depends on the input order
 			assert.Equal(t, tt.expected, queueNames(parent.sortQueues()), "sorted on the wrong key")
 		})
 	}
@@ -900,6 +914,154 @@ func TestSortQueuesFairMaxNotCappedMax(t *testing.T) {
 	// on the fair max leaf-1000 has the lowest share, 70/1000000, on the capped max the highest, 70/100000
 	parent := parentWithFairMaxLeaves(t, "100", map[string]resources.Quantity{"10": 6, "1000": 70}, nil)
 	assert.Equal(t, "leaf-1000,leaf-10", queueNames(parent.sortQueues()), "lowest share must be first")
+}
+
+// the fair max of a child builds on the fair max of its parent, which merges the max of the parent with the max of
+// each queue above it, the max set on the parent and on the grandparent both count.
+func TestSortQueuesFairMaxFromParent(t *testing.T) {
+	root, err := createRootQueue(map[string]string{"vcore": "100", "memory": "100"})
+	assert.NilError(t, err, "queue create failed")
+	var grandparent, parent *Queue
+	grandparent, err = createManagedQueue(root, "grandparent", true, map[string]string{"memory": "10"})
+	assert.NilError(t, err, "failed to create grandparent queue")
+	parent, err = createManagedQueue(grandparent, "parent", true, map[string]string{"vcore": "1000"})
+	assert.NilError(t, err, "failed to create parent queue")
+	// vcore comes from the max of the parent and memory from the grandparent, the shares are 80000/1000000 and 5/10
+	// without either max, or using the capped max, leaf-memory has the lowest share
+	usage := map[string]map[string]resources.Quantity{
+		"leaf-vcore":  {"vcore": 80000},
+		"leaf-memory": {"memory": 5},
+	}
+	for name, used := range usage {
+		var leaf *Queue
+		leaf, err = createManagedQueue(parent, name, false, nil)
+		assert.NilError(t, err, "failed to create leaf queue")
+		leaf.allocatedResource = resources.NewResourceFromMap(used)
+		leaf.incPendingResource(resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1}))
+	}
+	assert.Equal(t, "leaf-vcore,leaf-memory", queueNames(parent.sortQueues()), "lowest share must be first")
+}
+
+// the max of the root changes while the parent sorts, all children must still be compared using the same fair max
+// of the parent, the order then only depends on the usage.
+func TestSortQueuesFairMaxChange(t *testing.T) {
+	root, err := createRootQueue(map[string]string{"vcore": "100"})
+	assert.NilError(t, err, "queue create failed")
+	var parent *Queue
+	parent, err = createManagedQueue(root, "parent", true, nil)
+	assert.NilError(t, err, "failed to create parent queue")
+	// no max below the root, on the same fair max leaf-b has the lowest share, if leaf-a is compared using a 10 times
+	// larger root max than leaf-b the order reverses, 30000/1000000 against 20000/100000
+	for name, used := range map[string]resources.Quantity{"leaf-a": 30000, "leaf-b": 20000} {
+		var leaf *Queue
+		leaf, err = createManagedQueue(parent, name, false, nil)
+		assert.NilError(t, err, "failed to create leaf queue")
+		leaf.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": used})
+		leaf.incPendingResource(resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1}))
+	}
+
+	small := root.GetMaxResource()
+	large := resources.Multiply(small, 10)
+	stop := make(chan struct{})
+	stopped := make(chan struct{})
+	defer func() {
+		close(stop)
+		<-stopped
+	}()
+	// a node update changes the max of the root, set it directly as SetMaxResource logs each change
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for _, rootMax := range []*resources.Resource{large, small} {
+				root.Lock()
+				root.maxResource = rootMax
+				root.Unlock()
+			}
+		}
+	}()
+	// the max must change between two children to split them, repeat the sort so that happens
+	for i := 0; i < 1000; i++ {
+		assert.Equal(t, "leaf-b,leaf-a", queueNames(parent.sortQueues()), "children compared using a different fair max")
+	}
+}
+
+// tied children keep one order across calls even when pending crosses, and equal ones sort the longest waiting first
+func TestSortQueuesTieOrder(t *testing.T) {
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "queue create failed")
+	var parent *Queue
+	parent, err = createManagedQueue(root, "parent", true, nil)
+	assert.NilError(t, err, "failed to create parent queue")
+
+	pending := []struct {
+		name string
+		res  map[string]resources.Quantity
+	}{
+		{"leaf-a", map[string]resources.Quantity{"first": 2, "second": 2}},
+		{"leaf-b", map[string]resources.Quantity{"first": 1, "second": 10}},
+		{"leaf-c", map[string]resources.Quantity{"first": 3, "second": 3}},
+	}
+	base := time.Now().Add(-time.Hour)
+	leaves := make([]*Queue, 0, len(pending))
+	for i, p := range pending {
+		var leaf *Queue
+		leaf, err = createManagedQueue(parent, p.name, false, nil)
+		assert.NilError(t, err, "failed to create leaf queue")
+		leaf.incPendingResource(resources.NewResourceFromMap(p.res))
+		leaf.lastAllocationTime = base.Add(time.Duration(i) * time.Minute)
+		leaves = append(leaves, leaf)
+	}
+	for i := 0; i < 100; i++ {
+		assert.Equal(t, "leaf-a,leaf-b,leaf-c", queueNames(parent.sortQueues()), "queue order changed between calls")
+	}
+
+	// two leaves with equal pending: the older allocation time sorts first
+	leaves[2].pending = resources.NewResource()
+	for _, l := range leaves[:2] {
+		l.pending = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1})
+	}
+	leaves[0].lastAllocationTime = base
+	leaves[1].lastAllocationTime = base.Add(time.Minute)
+	assert.Equal(t, "leaf-a,leaf-b", queueNames(parent.sortQueues()), "older allocation time must sort first")
+	leaves[0].lastAllocationTime, leaves[1].lastAllocationTime = leaves[1].lastAllocationTime, leaves[0].lastAllocationTime
+	assert.Equal(t, "leaf-b,leaf-a", queueNames(parent.sortQueues()), "swapped times must swap the order")
+}
+
+// a positive allocation stamps the leaf and the parents below the root, a negative delta stamps none
+func TestTryIncAllocatedResourceLastAllocation(t *testing.T) {
+	root, err := createRootQueue(map[string]string{"first": "100"})
+	assert.NilError(t, err, "queue create failed")
+	var parent, leaf *Queue
+	parent, err = createManagedQueue(root, "parent", true, nil)
+	assert.NilError(t, err, "failed to create parent queue")
+	leaf, err = createManagedQueue(parent, "leaf", false, nil)
+	assert.NilError(t, err, "failed to create leaf queue")
+
+	old := time.Now().Add(-time.Hour)
+	for _, q := range []*Queue{leaf, parent, root} {
+		q.lastAllocationTime = old
+	}
+	res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
+	neg := resources.NewResourceFromMap(map[string]resources.Quantity{"first": -5})
+	err = leaf.TryIncAllocatedResource(res)
+	assert.NilError(t, err, "increment should not have failed")
+	assert.Assert(t, leaf.getLastAllocationTime().After(old), "leaf not stamped")
+	assert.Assert(t, parent.getLastAllocationTime().After(old), "parent not stamped")
+	assert.Assert(t, root.getLastAllocationTime().Equal(old), "root must not be stamped")
+
+	for _, q := range []*Queue{leaf, parent, root} {
+		q.lastAllocationTime = old
+	}
+	err = leaf.TryIncAllocatedResource(neg)
+	assert.NilError(t, err, "negative increment should not have failed")
+	for _, q := range []*Queue{leaf, parent, root} {
+		assert.Assert(t, q.getLastAllocationTime().Equal(old), "negative delta must not stamp %s", q.QueuePath)
+	}
 }
 
 // create a parent under a root with rootMax, holding a leaf per entry in usage named leaf-<max>. The
@@ -1292,7 +1454,7 @@ func TestGetFairMaxResource(t *testing.T) {
 			assert.NilError(t, err, "failed to create 'tier1' queue")
 
 			if tc.Tier0Expectation != nil {
-				actualTier0Max := tier0.GetFairMaxResource()
+				actualTier0Max := tier0.getFairMaxResource()
 				expectedTier0Max, err := resources.NewResourceFromConf(tc.Tier0Expectation)
 				assert.NilError(t, err, "failed to create resource")
 
@@ -1301,7 +1463,7 @@ func TestGetFairMaxResource(t *testing.T) {
 				}
 			}
 			if tc.Tier1Expectation != nil {
-				actualTier1Max := tier1.GetFairMaxResource()
+				actualTier1Max := tier1.getFairMaxResource()
 				expectedTier1Max, err := resources.NewResourceFromConf(tc.Tier1Expectation)
 				assert.NilError(t, err, "failed to create resource")
 
@@ -3208,6 +3370,68 @@ func TestTemplateIsNotOverrideByParent(t *testing.T) {
 	assert.NilError(t, err)
 
 	assert.Assert(t, !reflect.DeepEqual(leaf.template, parent.template))
+}
+
+func TestApplyConfChildTemplate(t *testing.T) {
+	templateConf := func(maxApps uint64) configs.ChildTemplate {
+		return configs.ChildTemplate{MaxApplications: maxApps}
+	}
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "root queue create failed")
+	_, err = root.ApplyConf(configs.QueueConfig{Parent: true, ChildTemplate: templateConf(1)})
+	assert.NilError(t, err, "root applyConf failed")
+	parent, err := createManagedQueue(root, "parent", true, nil)
+	assert.NilError(t, err, "parent queue create failed")
+	leaf, err := createManagedQueue(parent, "leaf", false, nil)
+	assert.NilError(t, err, "leaf queue create failed")
+	dynamicParent, err := createDynamicQueue(parent, "dynamic", true, nil)
+	assert.NilError(t, err, "dynamic parent queue create failed")
+	dynamicChild, err := createDynamicQueue(dynamicParent, "child", true, nil)
+	assert.NilError(t, err, "dynamic child queue create failed")
+	dynamicLeaf, err := createDynamicQueue(dynamicParent, "leaf", false, nil)
+	assert.NilError(t, err, "dynamic leaf queue create failed")
+	assert.Equal(t, dynamicChild.getTemplate(), root.getTemplate(), "dynamic parent should inherit the template on create")
+
+	// a new template on root: the managed parent below root is not changed until its own config is applied
+	_, err = root.ApplyConf(configs.QueueConfig{Parent: true, ChildTemplate: templateConf(2)})
+	assert.NilError(t, err, "root applyConf failed")
+	assert.Equal(t, root.getTemplate().GetMaxApplications(), uint64(2), "root should use its own template")
+	assert.Equal(t, parent.getTemplate().GetMaxApplications(), uint64(1), "managed parent should not be changed by root")
+
+	// no template in the parent config: inherit from root and set it on the dynamic parents
+	_, err = parent.ApplyConf(configs.QueueConfig{Parent: true})
+	assert.NilError(t, err, "parent applyConf failed")
+	assert.Equal(t, parent.getTemplate(), root.getTemplate(), "parent should inherit the template from root")
+	parent.UpdateDynamicChildTemplates()
+	assert.Equal(t, dynamicParent.getTemplate(), root.getTemplate(), "dynamic parent should get the inherited template")
+	assert.Equal(t, dynamicChild.getTemplate(), root.getTemplate(), "nested dynamic parent should get the inherited template")
+	assert.Assert(t, leaf.getTemplate() == nil, "managed leaf should not get a template")
+	assert.Assert(t, dynamicLeaf.getTemplate() == nil, "dynamic leaf should not get a template")
+
+	// a new template on root: an inherited template must not be kept
+	_, err = root.ApplyConf(configs.QueueConfig{Parent: true, ChildTemplate: templateConf(4)})
+	assert.NilError(t, err, "root applyConf failed")
+	_, err = parent.ApplyConf(configs.QueueConfig{Parent: true})
+	assert.NilError(t, err, "parent applyConf failed")
+	assert.Equal(t, parent.getTemplate().GetMaxApplications(), uint64(4), "parent should inherit the new template from root")
+
+	// own template in the parent config: keep it and set it on the dynamic parents
+	_, err = parent.ApplyConf(configs.QueueConfig{Parent: true, ChildTemplate: templateConf(3)})
+	assert.NilError(t, err, "parent applyConf failed")
+	parent.UpdateDynamicChildTemplates()
+	assert.Equal(t, parent.getTemplate().GetMaxApplications(), uint64(3), "parent should use its own template")
+	assert.Equal(t, dynamicParent.getTemplate(), parent.getTemplate(), "dynamic parent should get the parent template")
+	assert.Equal(t, dynamicChild.getTemplate(), parent.getTemplate(), "nested dynamic parent should get the parent template")
+
+	// no template anywhere: the dynamic parents are cleared
+	_, err = root.ApplyConf(configs.QueueConfig{Parent: true})
+	assert.NilError(t, err, "root applyConf failed")
+	_, err = parent.ApplyConf(configs.QueueConfig{Parent: true})
+	assert.NilError(t, err, "parent applyConf failed")
+	parent.UpdateDynamicChildTemplates()
+	assert.Assert(t, parent.getTemplate() == nil, "parent should not have a template")
+	assert.Assert(t, dynamicParent.getTemplate() == nil, "dynamic parent should not have a template")
+	assert.Assert(t, dynamicChild.getTemplate() == nil, "nested dynamic parent should not have a template")
 }
 
 func TestGetHeadRoomFromTwoQueues(t *testing.T) {

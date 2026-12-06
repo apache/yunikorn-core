@@ -308,6 +308,27 @@ func TestGetRecentEvents(t *testing.T) {
 	assert.Equal(t, int64(2), records[2].TimestampNano)
 	assert.Equal(t, int64(3), records[3].TimestampNano)
 	assert.Equal(t, int64(4), records[4].TimestampNano)
+
+	// wrapped: IDs 2-5 held
+	buffer = newEventRingBuffer(4)
+	populate(buffer, 6)
+	records = buffer.GetRecentEvents(10)
+	assert.Equal(t, 4, len(records))
+	verifyRecords(t, 2, 6, records)
+	records = buffer.GetRecentEvents(4)
+	assert.Equal(t, 4, len(records))
+	verifyRecords(t, 2, 6, records)
+	records = buffer.GetRecentEvents(2)
+	assert.Equal(t, 2, len(records))
+	verifyRecords(t, 4, 6, records)
+
+	// shrunk
+	buffer = newEventRingBuffer(10)
+	populate(buffer, 10)
+	buffer.Resize(5)
+	records = buffer.GetRecentEvents(8)
+	assert.Equal(t, 5, len(records))
+	verifyRecords(t, 5, 10, records)
 }
 
 func populate(buffer *eventRingBuffer, count int) {

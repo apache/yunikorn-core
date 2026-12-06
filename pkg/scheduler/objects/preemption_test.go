@@ -36,6 +36,7 @@ import (
 	"github.com/apache/yunikorn-core/pkg/plugins"
 	"github.com/apache/yunikorn-core/pkg/rmproxy/rmevent"
 	schedEvt "github.com/apache/yunikorn-core/pkg/scheduler/objects/events"
+	siCommon "github.com/apache/yunikorn-scheduler-interface/lib/go/common"
 	"github.com/apache/yunikorn-scheduler-interface/lib/go/si"
 )
 
@@ -375,8 +376,8 @@ func TestIsVictimQueueOverGuaranteed(t *testing.T) {
 func TestSortVictimsForPreemption(t *testing.T) {
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
 	createTime := time.Unix(1700000000, 0)
-	newVictim := func(key string, allowPreemptSelf, originator bool, created time.Time) *Allocation {
-		victim := createAllocation(key, "app1", nodeID1, allowPreemptSelf, originator, 10, false, res)
+	newVictim := func(key string, allowPreemptSelf, originator bool, priority int32, created time.Time) *Allocation {
+		victim := createAllocation(key, "app1", nodeID1, allowPreemptSelf, originator, priority, false, res)
 		victim.createTime = created
 		return victim
 	}
@@ -386,42 +387,44 @@ func TestSortVictimsForPreemption(t *testing.T) {
 		expected []string
 	}{
 		{
-			name: "originator and allow-preempt-self ordering",
+			name: "originator, allow-preempt-self and priority ordering",
 			input: []*Allocation{
-				newVictim("optedOutPod", false, false, createTime),
-				newVictim("originatorPod", true, true, createTime),
-				newVictim("regularPod", true, false, createTime),
-				newVictim("optedOutOriginatorPod", false, true, createTime),
+				newVictim("optedOutPod", false, false, 10, createTime),
+				newVictim("originatorPod", true, true, 10, createTime),
+				newVictim("regularPod", true, false, 10, createTime),
+				newVictim("regularLowOlder", true, false, 5, createTime.Add(-2*time.Minute)),
+				newVictim("regularLowNewer", true, false, 5, createTime.Add(-time.Minute)),
+				newVictim("optedOutOriginatorPod", false, true, 10, createTime),
 			},
-			expected: []string{"regularPod", "optedOutPod", "originatorPod", "optedOutOriginatorPod"},
+			expected: []string{"regularLowNewer", "regularLowOlder", "regularPod", "optedOutPod", "originatorPod", "optedOutOriginatorPod"},
 		},
 		{
 			name: "originator and allow-preempt-self before creation time",
 			input: []*Allocation{
-				newVictim("optedOutPod", false, false, createTime.Add(time.Second)),
-				newVictim("originatorPod", true, true, createTime.Add(2*time.Second)),
-				newVictim("regularPod", true, false, createTime),
-				newVictim("optedOutOriginatorPod", false, true, createTime.Add(3*time.Second)),
+				newVictim("optedOutPod", false, false, 10, createTime.Add(time.Second)),
+				newVictim("originatorPod", true, true, 10, createTime.Add(2*time.Second)),
+				newVictim("regularPod", true, false, 10, createTime),
+				newVictim("optedOutOriginatorPod", false, true, 10, createTime.Add(3*time.Second)),
 			},
 			expected: []string{"regularPod", "optedOutPod", "originatorPod", "optedOutOriginatorPod"},
 		},
 		{
 			name: "creation time before allocation key",
 			input: []*Allocation{
-				newVictim("alloc-c", true, false, createTime),
-				newVictim("alloc-z", true, false, createTime.Add(time.Second)),
-				newVictim("alloc-a", true, false, createTime),
-				newVictim("alloc-b", true, false, createTime),
+				newVictim("alloc-c", true, false, 10, createTime),
+				newVictim("alloc-z", true, false, 10, createTime.Add(time.Second)),
+				newVictim("alloc-a", true, false, 10, createTime),
+				newVictim("alloc-b", true, false, 10, createTime),
 			},
 			expected: []string{"alloc-z", "alloc-a", "alloc-b", "alloc-c"},
 		},
 		{
 			name: "same ordering with different input order",
 			input: []*Allocation{
-				newVictim("alloc-b", true, false, createTime),
-				newVictim("alloc-c", true, false, createTime),
-				newVictim("alloc-a", true, false, createTime),
-				newVictim("alloc-z", true, false, createTime.Add(time.Second)),
+				newVictim("alloc-b", true, false, 10, createTime),
+				newVictim("alloc-c", true, false, 10, createTime),
+				newVictim("alloc-a", true, false, 10, createTime),
+				newVictim("alloc-z", true, false, 10, createTime.Add(time.Second)),
 			},
 			expected: []string{"alloc-z", "alloc-a", "alloc-b", "alloc-c"},
 		},
@@ -3552,6 +3555,22 @@ func TestPreemptor_hasPreemptionShortfall(t *testing.T) {
 			headRoom:             resources.NewResourceFromMap(map[string]resources.Quantity{"unrelated_resource_type": 10}),
 			expectedShortfall:    false,
 		},
+		{
+			name:                 "foreign victim only with sufficient queue headroom",
+			nodeAvail:            resources.NewResourceFromMap(map[string]resources.Quantity{"first": 4}),
+			nodeVictimsResource:  resources.NewResourceFromMap(map[string]resources.Quantity{"first": 6}),
+			totalVictimsResource: resources.NewResource(),
+			headRoom:             resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}),
+			expectedShortfall:    false,
+		},
+		{
+			name:                 "foreign victim only with insufficient queue headroom",
+			nodeAvail:            resources.NewResourceFromMap(map[string]resources.Quantity{"first": 4}),
+			nodeVictimsResource:  resources.NewResourceFromMap(map[string]resources.Quantity{"first": 6}),
+			totalVictimsResource: resources.NewResource(),
+			headRoom:             resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5}),
+			expectedShortfall:    true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -3566,4 +3585,335 @@ func TestPreemptor_hasPreemptionShortfall(t *testing.T) {
 			assert.Equal(t, p.hasPreemptionShortfall(nodeID, tc.nodeVictimsResource, tc.totalVictimsResource), tc.expectedShortfall)
 		})
 	}
+}
+
+func createForeignAllocation(allocKey, nodeID string, res *resources.Resource, priority int32, allowPreemptSelf, staticPod, daemonSet bool) *Allocation {
+	foreignType := siCommon.AllocTypeDefault
+	if staticPod {
+		foreignType = siCommon.AllocTypeStatic
+	}
+	tags := map[string]string{
+		siCommon.Foreign: foreignType,
+	}
+	if daemonSet {
+		tags[siCommon.DomainYuniKorn+siCommon.KeyRequiredNode] = nodeID
+	}
+	return NewAllocationFromSI(&si.Allocation{
+		AllocationKey:    allocKey,
+		AllocationTags:   tags,
+		ResourcePerAlloc: res.ToProto(),
+		Priority:         priority,
+		NodeID:           nodeID,
+		PreemptionPolicy: &si.PreemptionPolicy{
+			AllowPreemptSelf:  allowPreemptSelf,
+			AllowPreemptOther: false,
+		},
+	})
+}
+
+func TestInitWorkingState_ForeignVictims(t *testing.T) {
+	appQueueMapping := NewAppQueueMapping()
+	node := newNode(nodeID1, map[string]resources.Quantity{"first": 100, "second": 100})
+	iterator := getNodeIteratorFn(node)
+	rootQ, err := createRootQueue(map[string]string{"first": "100", "second": "100"})
+	assert.NilError(t, err)
+	childQ, err := createManagedQueueGuaranteed(rootQ, "child", false, map[string]string{"first": "100"}, map[string]string{"first": "50"}, appQueueMapping)
+	assert.NilError(t, err)
+
+	resMatch := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+	resNoMatch := resources.NewResourceFromMap(map[string]resources.Quantity{"second": 5})
+
+	staticForeign := createForeignAllocation("foreign-static", nodeID1, resMatch, 1, false, true, false)
+	dsForeign := createForeignAllocation("foreign-ds", nodeID1, resMatch, 1, false, false, true)
+	preemptedForeign := createForeignAllocation("foreign-preempted", nodeID1, resMatch, 1, true, false, false)
+	assert.NilError(t, preemptedForeign.MarkPreempted())
+	releasedForeign := createForeignAllocation("foreign-released", nodeID1, resMatch, 1, true, false, false)
+	assert.NilError(t, releasedForeign.SetReleased(true))
+	noMatchForeign := createForeignAllocation("foreign-nomatch", nodeID1, resNoMatch, 1, true, false, false)
+	equalPrioForeign := createForeignAllocation("foreign-equal-prio", nodeID1, resMatch, 10, true, false, false)
+	higherPrioForeign := createForeignAllocation("foreign-higher-prio", nodeID1, resMatch, 20, true, false, false)
+	eligibleOptedOut := createForeignAllocation("foreign-opted-out", nodeID1, resMatch, 1, false, false, false)
+	eligibleLowPrio := createForeignAllocation("foreign-low-prio", nodeID1, resMatch, 2, true, false, false)
+	eligibleMidPrio := createForeignAllocation("foreign-mid-prio", nodeID1, resMatch, 5, true, false, false)
+
+	for _, fAlloc := range []*Allocation{
+		staticForeign, dsForeign, preemptedForeign, releasedForeign,
+		noMatchForeign, equalPrioForeign, higherPrioForeign,
+		eligibleOptedOut, eligibleMidPrio, eligibleLowPrio,
+	} {
+		assert.Check(t, node.TryAddAllocation(fAlloc), "failed to add %s", fAlloc.GetAllocationKey())
+	}
+
+	app := newApplication(appID1, "default", childQ.QueuePath)
+	app.SetQueue(childQ)
+	childQ.AddApplication(app)
+	appQueueMapping.AddAppQueueMapping(app.ApplicationID, childQ)
+
+	ask := newAllocationAskPriority("ask-preemptor", appID1, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}), 10)
+	assert.NilError(t, app.AddAllocationAsk(ask))
+
+	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100})
+	preemptor := NewPreemptor(app, headRoom, 30*time.Second, ask, iterator(), false)
+	preemptor.initWorkingState()
+
+	nodeVictims := preemptor.allocationsByNode[nodeID1]
+	assert.Equal(t, len(nodeVictims), 3)
+	assert.Equal(t, nodeVictims[0].GetAllocationKey(), "foreign-low-prio")
+	assert.Equal(t, nodeVictims[1].GetAllocationKey(), "foreign-mid-prio")
+	assert.Equal(t, nodeVictims[2].GetAllocationKey(), "foreign-opted-out")
+	for _, v := range nodeVictims {
+		_, inQueueMap := preemptor.queueByAlloc[v.GetAllocationKey()]
+		assert.Assert(t, !inQueueMap, "foreign allocation should not be in queueByAlloc")
+	}
+}
+
+func TestTryPreemption_ForeignVictimOnNode(t *testing.T) {
+	appQueueMapping := NewAppQueueMapping()
+	node := newNode(nodeID1, map[string]resources.Quantity{"first": 10})
+	iterator := getNodeIteratorFn(node)
+	rootQ, err := createRootQueue(map[string]string{"first": "10"})
+	assert.NilError(t, err)
+	childQ, err := createManagedQueueGuaranteed(rootQ, "child", false, map[string]string{"first": "10"}, map[string]string{"first": "5"}, appQueueMapping)
+	assert.NilError(t, err)
+
+	// Two foreign allocations occupy the node: foreign1 (5) reduces shortfall to 0, foreign2 (5) goes to tail in Pass 1
+	foreign1 := createForeignAllocation("foreign-1", nodeID1, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5}), 1, true, false, false)
+	foreign2 := createForeignAllocation("foreign-2", nodeID1, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5}), 5, true, false, false)
+	assert.Check(t, node.TryAddAllocation(foreign1))
+	assert.Check(t, node.TryAddAllocation(foreign2))
+
+	eventSystem := evtMock.NewEventSystem()
+	foreign1.askEvents = schedEvt.NewAskEvents(eventSystem)
+
+	app, ask, err := creatApp2(childQ, map[string]resources.Quantity{"first": 5}, "ask-1", appQueueMapping)
+	assert.NilError(t, err)
+	ask.priority = 10
+
+	releaseReceived := make(chan *rmevent.RMReleaseAllocationEvent, 1)
+	app.rmEventHandler = &mockAppEventHandler{callback: func(ev interface{}) {
+		if releaseEvent, ok := ev.(*rmevent.RMReleaseAllocationEvent); ok {
+			releaseReceived <- releaseEvent
+		}
+	}}
+
+	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
+	preemptor := NewPreemptor(app, headRoom, 30*time.Second, ask, iterator(), false)
+
+	result, ok := preemptor.TryPreemption()
+	assert.Assert(t, ok, "expected preemption of foreign victim to succeed")
+	assert.Assert(t, result != nil)
+	assert.Equal(t, result.NodeID, nodeID1)
+	assert.Equal(t, result.Request.GetAllocationKey(), "ask-1")
+	assert.Check(t, foreign1.IsPreempted(), "foreign-1 should be preempted")
+	assert.Check(t, !foreign2.IsPreempted(), "foreign-2 in tail should be spared")
+	assert.Assert(t, resources.IsZero(childQ.GetPreemptingResource()), "queue preempting resource should not be incremented for foreign victim")
+	assert.Equal(t, len(eventSystem.Events), 0, "no scheduler event should be sent for foreign victim")
+
+	releaseEvent := waitForRMReleaseEvent(t, releaseReceived)
+	assert.Equal(t, len(releaseEvent.ReleasedAllocations), 1)
+	assert.Equal(t, releaseEvent.ReleasedAllocations[0].AllocationKey, "foreign-1")
+	assert.Equal(t, releaseEvent.ReleasedAllocations[0].TerminationType, si.TerminationType_PREEMPTED_BY_SCHEDULER)
+}
+
+func TestTryPreemption_ForeignVictimDoesNotFreeQueueHeadroom(t *testing.T) {
+	appQueueMapping := NewAppQueueMapping()
+	node := newNode(nodeID1, map[string]resources.Quantity{"first": 10})
+	iterator := getNodeIteratorFn(node)
+	rootQ, err := createRootQueue(map[string]string{"first": "10"})
+	assert.NilError(t, err)
+	childQ, err := createManagedQueueGuaranteed(rootQ, "child", false, map[string]string{"first": "10"}, map[string]string{"first": "5"}, appQueueMapping)
+	assert.NilError(t, err)
+
+	foreign1 := createForeignAllocation("foreign-1", nodeID1, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 6}), 1, true, false, false)
+	assert.Check(t, node.TryAddAllocation(foreign1))
+
+	app, ask, err := creatApp2(childQ, map[string]resources.Quantity{"first": 5}, "ask-1", appQueueMapping)
+	assert.NilError(t, err)
+	ask.priority = 10
+
+	// Queue headroom is 0 (blocked on queue quota), so preempting a foreign pod cannot help satisfy queue headroom
+	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 0})
+	preemptor := NewPreemptor(app, headRoom, 30*time.Second, ask, iterator(), false)
+
+	result, ok := preemptor.TryPreemption()
+	assert.Assert(t, !ok, "preemption should fail when queue headroom is insufficient and only foreign victim is available")
+	assert.Assert(t, result == nil)
+	assert.Check(t, !foreign1.IsPreempted(), "foreign-1 should not be preempted")
+	assertAllocationLog(t, ask, []string{common.PreemptionShortfall})
+}
+
+func TestTryPreemption_ForeignVictimWithOverGuaranteedQueue(t *testing.T) {
+	tests := []struct {
+		name                  string
+		parentMax             string
+		foreignSize           resources.Quantity
+		expectForeignPreempt  bool
+		expectAlloc1Preempted bool
+		expectAlloc2Preempted bool
+		expectedReleasedKeys  []string
+	}{
+		{
+			name:                  "foreign pod equal to ask suffices when ask queue has headroom",
+			parentMax:             "15",
+			foreignSize:           5,
+			expectForeignPreempt:  true,
+			expectAlloc1Preempted: false,
+			expectAlloc2Preempted: false,
+			expectedReleasedKeys:  []string{"foreign-1"},
+		},
+		{
+			name:                  "foreign pod plus free node capacity suffices when ask queue has headroom",
+			parentMax:             "15",
+			foreignSize:           3,
+			expectForeignPreempt:  true,
+			expectAlloc1Preempted: false,
+			expectAlloc2Preempted: false,
+			expectedReleasedKeys:  []string{"foreign-1"},
+		},
+		{
+			name:                  "extra queue victim still selected when ask queue lacks headroom",
+			parentMax:             "10",
+			foreignSize:           5,
+			expectForeignPreempt:  true,
+			expectAlloc1Preempted: false,
+			expectAlloc2Preempted: true,
+			expectedReleasedKeys:  []string{"foreign-1", "alloc-2"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			appQueueMapping := NewAppQueueMapping()
+			node := newNode(nodeID1, map[string]resources.Quantity{"first": 15})
+			iterator := getNodeIteratorFn(node)
+			rootQ, err := createRootQueue(map[string]string{"first": "15"})
+			assert.NilError(t, err)
+			parentQ, err := createManagedQueueGuaranteed(rootQ, "parent", true, map[string]string{"first": tc.parentMax}, map[string]string{"first": "10"}, appQueueMapping)
+			assert.NilError(t, err)
+			victimQ, err := createManagedQueueGuaranteed(parentQ, "victim", false, map[string]string{"first": "15"}, map[string]string{"first": "5"}, appQueueMapping)
+			assert.NilError(t, err)
+			askQ, err := createManagedQueueGuaranteed(parentQ, "ask", false, map[string]string{"first": "10"}, map[string]string{"first": "5"}, appQueueMapping)
+			assert.NilError(t, err)
+
+			victimApp := newApplication(appID1, "default", victimQ.QueuePath)
+			victimApp.SetQueue(victimQ)
+			victimQ.AddApplication(victimApp)
+			appQueueMapping.AddAppQueueMapping(victimApp.ApplicationID, victimQ)
+
+			res5 := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+			ask1 := createAllocationAsk("alloc-1", appID1, true, false, 5, res5)
+			ask1.createTime = testBaseTime
+			assert.NilError(t, victimApp.AddAllocationAsk(ask1))
+			alloc1 := createAllocation("alloc-1", appID1, nodeID1, true, false, 5, false, res5)
+			alloc1.createTime = ask1.createTime
+			assert.NilError(t, victimApp.AddAllocation(alloc1))
+			assert.Check(t, node.TryAddAllocation(alloc1))
+			assert.NilError(t, victimQ.TryIncAllocatedResource(res5))
+
+			ask2 := createAllocationAsk("alloc-2", appID1, true, false, 5, res5)
+			ask2.createTime = testBaseTime.Add(time.Hour)
+			assert.NilError(t, victimApp.AddAllocationAsk(ask2))
+			alloc2 := createAllocation("alloc-2", appID1, nodeID1, true, false, 5, false, res5)
+			alloc2.createTime = ask2.createTime
+			assert.NilError(t, victimApp.AddAllocation(alloc2))
+			assert.Check(t, node.TryAddAllocation(alloc2))
+			assert.NilError(t, victimQ.TryIncAllocatedResource(res5))
+
+			foreign1 := createForeignAllocation("foreign-1", nodeID1, resources.NewResourceFromMap(map[string]resources.Quantity{"first": tc.foreignSize}), 1, true, false, false)
+			assert.Check(t, node.TryAddAllocation(foreign1))
+
+			preemptorApp, ask, err := creatApp2(askQ, map[string]resources.Quantity{"first": 5}, "ask-1", appQueueMapping)
+			assert.NilError(t, err)
+			ask.priority = 10
+
+			releaseReceived := make(chan *rmevent.RMReleaseAllocationEvent, 1)
+			preemptorApp.rmEventHandler = &mockAppEventHandler{callback: func(ev any) {
+				if releaseEvent, ok := ev.(*rmevent.RMReleaseAllocationEvent); ok {
+					releaseReceived <- releaseEvent
+				}
+			}}
+
+			headRoom := askQ.getHeadRoom()
+			preemptor := NewPreemptor(preemptorApp, headRoom, 30*time.Second, ask, iterator(), true)
+
+			result, ok := preemptor.TryPreemption()
+			assert.Assert(t, ok, "expected preemption to succeed")
+			assert.Assert(t, result != nil)
+			assert.Equal(t, result.NodeID, nodeID1)
+			assert.Equal(t, result.Request.GetAllocationKey(), "ask-1")
+			assert.Equal(t, foreign1.IsPreempted(), tc.expectForeignPreempt, "unexpected foreign-1 preemption status")
+			assert.Equal(t, alloc1.IsPreempted(), tc.expectAlloc1Preempted, "unexpected alloc-1 preemption status")
+			assert.Equal(t, alloc2.IsPreempted(), tc.expectAlloc2Preempted, "unexpected alloc-2 preemption status")
+			if !tc.expectAlloc1Preempted && !tc.expectAlloc2Preempted {
+				assert.Assert(t, resources.IsZero(victimQ.GetPreemptingResource()), "victim queue preempting resource should remain zero")
+			}
+
+			releaseEvent := waitForRMReleaseEvent(t, releaseReceived)
+			assert.Equal(t, len(releaseEvent.ReleasedAllocations), len(tc.expectedReleasedKeys))
+			for i, key := range tc.expectedReleasedKeys {
+				assert.Equal(t, releaseEvent.ReleasedAllocations[i].AllocationKey, key)
+				assert.Equal(t, releaseEvent.ReleasedAllocations[i].TerminationType, si.TerminationType_PREEMPTED_BY_SCHEDULER)
+			}
+		})
+	}
+}
+
+func TestTryPreemption_AskQueueAlreadyAboveGuaranteed(t *testing.T) {
+	appQueueMapping := NewAppQueueMapping()
+	node := newNode(nodeID1, map[string]resources.Quantity{"first": 15})
+	iterator := getNodeIteratorFn(node)
+	rootQ, err := createRootQueue(map[string]string{"first": "20"})
+	assert.NilError(t, err)
+	parentQ, err := createManagedQueueGuaranteed(rootQ, "parent", true, map[string]string{"first": "20"}, map[string]string{"first": "10"}, appQueueMapping)
+	assert.NilError(t, err)
+	victimQ, err := createManagedQueueGuaranteed(parentQ, "victim", false, map[string]string{"first": "15"}, nil, appQueueMapping)
+	assert.NilError(t, err)
+	askQ, err := createManagedQueueGuaranteed(parentQ, "ask", false, map[string]string{"first": "15"}, map[string]string{"first": "5"}, appQueueMapping)
+	assert.NilError(t, err)
+
+	victimApp := newApplication(appID1, "default", victimQ.QueuePath)
+	victimApp.SetQueue(victimQ)
+	victimQ.AddApplication(victimApp)
+	appQueueMapping.AddAppQueueMapping(victimApp.ApplicationID, victimQ)
+
+	res4 := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 4})
+	victimAsk := createAllocationAsk("victim-1", appID1, true, false, 5, res4)
+	assert.NilError(t, victimApp.AddAllocationAsk(victimAsk))
+	victimAlloc := createAllocation("victim-1", appID1, nodeID1, true, false, 5, false, res4)
+	assert.NilError(t, victimApp.AddAllocation(victimAlloc))
+	assert.Check(t, node.TryAddAllocation(victimAlloc))
+	assert.NilError(t, victimQ.TryIncAllocatedResource(res4))
+
+	preemptorApp := newApplication(appID2, "default", askQ.QueuePath)
+	preemptorApp.SetQueue(askQ)
+	askQ.AddApplication(preemptorApp)
+	appQueueMapping.AddAppQueueMapping(preemptorApp.ApplicationID, askQ)
+
+	// Existing allocation of 6 already puts askQ above its guaranteed capacity of 5
+	res6 := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 6})
+	existingAsk := createAllocationAsk("existing-1", appID2, true, false, 20, res6)
+	assert.NilError(t, preemptorApp.AddAllocationAsk(existingAsk))
+	existingAlloc := createAllocation("existing-1", appID2, nodeID1, true, false, 20, false, res6)
+	assert.NilError(t, preemptorApp.AddAllocation(existingAlloc))
+	assert.Check(t, node.TryAddAllocation(existingAlloc))
+	assert.NilError(t, askQ.TryIncAllocatedResource(res6))
+
+	foreign1 := createForeignAllocation("foreign-1", nodeID1, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5}), 1, true, false, false)
+	assert.Check(t, node.TryAddAllocation(foreign1))
+
+	res5 := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+	ask := createAllocationAsk("ask-1", appID2, true, false, 10, res5)
+	assert.NilError(t, preemptorApp.AddAllocationAsk(ask))
+	askQ.incPendingResource(res5)
+
+	headRoom := askQ.getHeadRoom()
+	preemptor := NewPreemptor(preemptorApp, headRoom, 30*time.Second, ask, iterator(), true)
+
+	result, ok := preemptor.TryPreemption()
+	assert.Assert(t, !ok, "preemption should not trigger when ask queue is already above guaranteed capacity")
+	assert.Assert(t, result == nil)
+	assert.Check(t, !foreign1.IsPreempted(), "foreign-1 should not be preempted")
+	assert.Check(t, !victimAlloc.IsPreempted(), "victim-1 should not be preempted")
+	assert.Check(t, !existingAlloc.IsPreempted(), "existing-1 should not be preempted")
+	assertAllocationLog(t, ask, []string{common.PreemptionDoesNotGuarantee})
 }

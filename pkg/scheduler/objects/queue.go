@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -96,6 +97,7 @@ type Queue struct {
 	unschedAskBackoff        uint64
 	askBackoffDelay          time.Duration
 	reservationMaxTime       time.Duration // maximum time an ask can keep a node reserved
+	lastAllocationTime       time.Time     // creation or last allocation time, orders tied sibling queues
 
 	locking.RWMutex
 }
@@ -122,6 +124,7 @@ func newBlankQueue() *Queue {
 		quotaPreemptionStartTime: time.Time{},
 		askBackoffDelay:          configs.DefaultAskBackOffDelay,
 		reservationMaxTime:       configs.DefaultReservationMaxTime,
+		lastAllocationTime:       time.Now(),
 	}
 }
 
@@ -344,11 +347,21 @@ func unschedulableAskBackoff(value string) (uint64, error) {
 	return intValue, nil
 }
 
-// ApplyConf is the locked version of applyConf
+// ApplyConf is the locked version of applyConf.
+// Mirroring addChildQueue, a parent queue without a child template in its config uses the template of its parent.
 func (sq *Queue) ApplyConf(conf configs.QueueConfig) (*resources.Resource, error) {
+	var parentTemplate *template.Template
+	if sq.parent != nil {
+		// get the parent template outside of the lock to avoid potential deadlocks with parent queue lock
+		parentTemplate = sq.parent.getTemplate()
+	}
 	sq.Lock()
 	defer sq.Unlock()
-	return sq.applyConf(conf, false)
+	oldMax, err := sq.applyConf(conf, false)
+	if err == nil && !sq.isLeaf && sq.template == nil {
+		sq.template = parentTemplate
+	}
+	return oldMax, err
 }
 
 // applyConf applies all the properties to the queue from the config.
@@ -671,6 +684,36 @@ func (sq *Queue) setTemplate(conf configs.ChildTemplate) error {
 	}
 	sq.template = t
 	return nil
+}
+
+// getTemplate returns the child template of the queue. Lock protected.
+func (sq *Queue) getTemplate() *template.Template {
+	sq.RLock()
+	defer sq.RUnlock()
+	return sq.template
+}
+
+// UpdateDynamicChildTemplates sets the child template of this queue on the dynamic parent queues below it.
+// Dynamic parent queues are not updated by a config reload and always use the template of their parent.
+// Existing dynamic leaf queues keep the values the template gave them when they were created. Lock protected.
+func (sq *Queue) UpdateDynamicChildTemplates() {
+	sq.setDynamicChildTemplates(sq.getTemplate())
+}
+
+// setDynamicChildTemplates sets the child template on the dynamic parent queues below this queue.
+// Lock protected, recursive.
+func (sq *Queue) setDynamicChildTemplates(t *template.Template) {
+	for _, child := range sq.GetCopyOfChildren() {
+		child.Lock()
+		dynamicParent := !child.isManaged && !child.isLeaf
+		if dynamicParent {
+			child.template = t
+		}
+		child.Unlock()
+		if dynamicParent {
+			child.setDynamicChildTemplates(t)
+		}
+	}
 }
 
 // resetProperties resets values derived from queue properties to their defaults.
@@ -1001,7 +1044,21 @@ func (sq *Queue) GetPartitionQueueDAOInfo(include bool) dao.PartitionQueueDAOInf
 func (sq *Queue) GetPendingResource() *resources.Resource {
 	sq.RLock()
 	defer sq.RUnlock()
-	return sq.pending
+	return sq.pending.Clone()
+}
+
+// hasPending reports whether this queue has pending resources, without copying them.
+func (sq *Queue) hasPending() bool {
+	sq.RLock()
+	defer sq.RUnlock()
+	return resources.StrictlyGreaterThanZero(sq.pending)
+}
+
+// getLastAllocationTime returns when this queue last got an allocation, or its creation time if never.
+func (sq *Queue) getLastAllocationTime() time.Time {
+	sq.RLock()
+	defer sq.RUnlock()
+	return sq.lastAllocationTime
 }
 
 // incPendingResource increments pending resource of this queue and its parents.
@@ -1319,6 +1376,10 @@ func (sq *Queue) TryIncAllocatedResource(alloc *resources.Resource) error {
 	// all OK update this queue
 	sq.allocatedResource = resources.Add(sq.allocatedResource, alloc)
 	sq.updateAllocatedResourceMetrics()
+	// the root is never sorted and a negative delta is a placeholder replacement, not an allocation
+	if sq.parent != nil && !alloc.HasNegativeValue() {
+		sq.lastAllocationTime = time.Now()
+	}
 	return nil
 }
 
@@ -1496,19 +1557,24 @@ func (sq *Queue) sortQueues() []*Queue {
 	if sq.IsLeafQueue() {
 		return nil
 	}
+	// the fair max of each child builds on the fair max of this queue, read it once so all children are compared
+	// using the same values
+	parentFairMax := sq.getFairMaxResource()
 	// Create a list of the queues with pending resources
 	children := sq.GetCopyOfChildren()
-	sortedQueues := make([]queueFairMax, 0, len(children))
+	sortedQueues := make([]queueSortKey, 0, len(children))
 	for _, child := range children {
 		// a stopped queue cannot be scheduled
 		if child.IsStopped() {
 			continue
 		}
 		// queue must have pending resources to be considered for scheduling
-		if resources.StrictlyGreaterThanZero(child.GetPendingResource()) {
-			sortedQueues = append(sortedQueues, queueFairMax{queue: child, fairMax: child.GetFairMaxResource()})
+		if child.hasPending() {
+			sortedQueues = append(sortedQueues, child.sortKey(parentFairMax))
 		}
 	}
+	// give the stable sort a fixed input, longest waiting first
+	slices.SortFunc(sortedQueues, func(l, r queueSortKey) int { return l.lastAllocation.Compare(r.lastAllocation) })
 	// Sort the queues
 	return sortQueue(sortedQueues, sq.getSortType(), sq.IsPrioritySortEnabled())
 }
@@ -1584,21 +1650,23 @@ func (sq *Queue) cloneMaxResource() *resources.Resource {
 	return sq.maxResource.Clone()
 }
 
-// GetFairMaxResource computes the fair max resources for a given queue.
+// getFairMaxResource computes the fair max resources for a given queue.
 // Starting with the root, descend down to the target queue allowing children to override Resource values .
 // If the root includes an explicit 0 value for a Resource, do not include it in the accumulator and treat it as missing.
 // If no children provide a maximum capacity override, the resulting value will be the value found on the Root.
 // It is useful for fair-scheduling to allow a ratio to be produced representing the rough utilization % of a given queue.
-func (sq *Queue) GetFairMaxResource() *resources.Resource {
+func (sq *Queue) getFairMaxResource() *resources.Resource {
 	var limit *resources.Resource
 	if sq.parent == nil {
 		return sq.GetMaxResource().Clone()
 	}
 
-	limit = sq.parent.GetFairMaxResource()
+	limit = sq.parent.getFairMaxResource()
 	return sq.internalGetFairMaxResource(limit)
 }
 
+// internalGetFairMaxResource does the real fair max calculation. The limit must not be changed, sortQueues passes
+// the same fair max of the parent for all children.
 func (sq *Queue) internalGetFairMaxResource(limit *resources.Resource) *resources.Resource {
 	sq.RLock()
 	defer sq.RUnlock()
@@ -2325,6 +2393,23 @@ func (sq *Queue) findPreemptionFenceRoot(priorityMap map[string]int64, currentPr
 		return sq
 	}
 	return sq.parent.findPreemptionFenceRoot(priorityMap, currentPriority, askResource)
+}
+
+// sortKey returns the values the queue sort compares, read under one lock so they do not change between comparisons.
+// The fair max builds on the fair max of the parent and is read first, it locks the queue.
+func (sq *Queue) sortKey(parentFairMax *resources.Resource) queueSortKey {
+	fairMax := sq.internalGetFairMaxResource(parentFairMax)
+	sq.RLock()
+	defer sq.RUnlock()
+	return queueSortKey{
+		queue:          sq,
+		fairMax:        fairMax,
+		priority:       sq.getCurrentPriority(),
+		allocated:      sq.allocatedResource.Clone(),
+		guaranteed:     sq.guaranteedResource.Clone(),
+		pending:        sq.pending.Clone(),
+		lastAllocation: sq.lastAllocationTime,
+	}
 }
 
 func (sq *Queue) GetCurrentPriority() int32 {

@@ -21,6 +21,7 @@ package objects
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -160,8 +161,8 @@ func TestSortQueuesNoGuarantees(t *testing.T) {
 		resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1000, "vcore": 1000}),
 		resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1000, "vcore": 1000}),
 	}
-	// the sort reorders the list in place, so re-sorting the same list chains on the result of the
-	// previous sort while every queue keeps its own fair max
+	// the sort reorders the list in place, so the second sort of each pair chains on the result of
+	// the first while every queue keeps its own fair max
 	list := fairMaxList(queues, fairMaxResources)
 	sorted := sortQueue(list, policies.FairSortPolicy, false)
 	assert.Equal(t, queueNames(sorted), queueNames([]*Queue{q3, q2, q1, q0}), "fair no gaurantees first")
@@ -172,6 +173,7 @@ func TestSortQueuesNoGuarantees(t *testing.T) {
 	q0.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 200, "vcore": 200})
 	q1.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 300, "vcore": 300})
 
+	list = fairMaxList(queues, fairMaxResources)
 	sorted = sortQueue(list, policies.FairSortPolicy, false)
 	assert.Equal(t, queueNames(sorted), queueNames([]*Queue{q3, q2, q0, q1}), "fair no gaurantees second")
 
@@ -179,8 +181,8 @@ func TestSortQueuesNoGuarantees(t *testing.T) {
 	assert.Equal(t, queueNames(sorted), queueNames([]*Queue{q3, q2, q0, q1}), "fair no limit second - priority")
 }
 
-// sortQueues builds the list from a map, so the input order of the sort changes per run. Sort a
-// fixed list in every order to make sure each queue is compared against its own fair max.
+// sortQueue must compare each queue against its own fair max whatever the input order. Sort a
+// fixed list in every order to cover them all.
 func TestSortQueuesFairMaxInputOrder(t *testing.T) {
 	root, err := createRootQueue(nil)
 	assert.NilError(t, err, "queue create failed")
@@ -222,6 +224,9 @@ func TestSortQueuesFairMaxEqualShare(t *testing.T) {
 	queues := createQueuesWithFairMax(t, root, []int64{50, 100, 200}, []int64{100, 200, 400})
 	for i, priority := range []int32{1, 3, 2} {
 		queues[i].queue.currentPriority = priority
+		fairMax := queues[i].fairMax
+		queues[i] = queues[i].queue.sortKey(nil)
+		queues[i].fairMax = fairMax
 	}
 	allOrders := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
 
@@ -232,41 +237,199 @@ func TestSortQueuesFairMaxEqualShare(t *testing.T) {
 }
 
 // create a leaf queue per usage value, named q0, q1, ..., paired with the fair max to compare it against
-func createQueuesWithFairMax(t *testing.T, root *Queue, usage, limit []int64) []queueFairMax {
-	queues := make([]queueFairMax, 0, len(usage))
+func createQueuesWithFairMax(t *testing.T, root *Queue, usage, limit []int64) []queueSortKey {
+	queues := make([]queueSortKey, 0, len(usage))
 	for i, used := range usage {
 		queue, err := createManagedQueue(root, "q"+strconv.Itoa(i), false, nil)
 		assert.NilError(t, err, "failed to create leaf queue")
 		queue.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": resources.Quantity(used)})
-		queues = append(queues, queueFairMax{
-			queue:   queue,
-			fairMax: resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": resources.Quantity(limit[i])}),
-		})
+		key := queue.sortKey(nil)
+		key.fairMax = resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": resources.Quantity(limit[i])})
+		queues = append(queues, key)
 	}
 	return queues
 }
 
 // pair each queue with the fair max at the same position in the list
-func fairMaxList(queues []*Queue, fairMax []*resources.Resource) []queueFairMax {
-	list := make([]queueFairMax, 0, len(queues))
+func fairMaxList(queues []*Queue, fairMax []*resources.Resource) []queueSortKey {
+	list := make([]queueSortKey, 0, len(queues))
 	for i, queue := range queues {
-		list = append(list, queueFairMax{queue: queue, fairMax: fairMax[i]})
+		key := queue.sortKey(nil)
+		key.fairMax = fairMax[i]
+		list = append(list, key)
 	}
 	return list
 }
 
-func inputOrder(queues []queueFairMax, order []int) []queueFairMax {
-	list := make([]queueFairMax, 0, len(order))
+func inputOrder(queues []queueSortKey, order []int) []queueSortKey {
+	list := make([]queueSortKey, 0, len(order))
 	for _, idx := range order {
 		list = append(list, queues[idx])
 	}
 	return list
 }
 
+// reference order: the comparators over the queues themselves, which the key sort must match
+func refSortQueues(keys []queueSortKey, sortType policies.SortPolicy, considerPriority bool) []*Queue {
+	queues := make([]queueSortKey, len(keys))
+	copy(queues, keys)
+	if sortType == policies.FairSortPolicy {
+		if considerPriority {
+			sort.SliceStable(queues, func(i, j int) bool {
+				l := queues[i].queue
+				r := queues[j].queue
+				lPriority := l.GetCurrentPriority()
+				rPriority := r.GetCurrentPriority()
+				if lPriority > rPriority {
+					return true
+				}
+				if lPriority < rPriority {
+					return false
+				}
+
+				comp := resources.CompUsageRatioSeparately(l.GetAllocatedResource(), l.GetGuaranteedResource(), queues[i].fairMax,
+					r.GetAllocatedResource(), r.GetGuaranteedResource(), queues[j].fairMax)
+
+				if comp == 0 {
+					return resources.StrictlyGreaterThan(resources.Sub(l.GetPendingResource(), r.GetPendingResource()), resources.Zero)
+				}
+				return comp < 0
+			})
+		} else {
+			sort.SliceStable(queues, func(i, j int) bool {
+				l := queues[i].queue
+				r := queues[j].queue
+
+				comp := resources.CompUsageRatioSeparately(l.GetAllocatedResource(), l.GetGuaranteedResource(), queues[i].fairMax,
+					r.GetAllocatedResource(), r.GetGuaranteedResource(), queues[j].fairMax)
+				if comp == 0 {
+					lPriority := l.GetCurrentPriority()
+					rPriority := r.GetCurrentPriority()
+					if lPriority > rPriority {
+						return true
+					}
+					if lPriority < rPriority {
+						return false
+					}
+					return resources.StrictlyGreaterThan(resources.Sub(l.GetPendingResource(), r.GetPendingResource()), resources.Zero)
+				}
+				return comp < 0
+			})
+		}
+	} else if considerPriority {
+		sort.SliceStable(queues, func(i, j int) bool {
+			return queues[i].queue.GetCurrentPriority() > queues[j].queue.GetCurrentPriority()
+		})
+	}
+	sorted := make([]*Queue, 0, len(queues))
+	for _, entry := range queues {
+		sorted = append(sorted, entry.queue)
+	}
+	return sorted
+}
+
+// repeated priorities, zero usage, guarantees on some and crossing pending make ties and near ties
+func newSortInputQueues(t *testing.T, rng *rand.Rand, count int) []queueSortKey {
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "queue create failed")
+	keys := make([]queueSortKey, 0, count)
+	for i := 0; i < count; i++ {
+		queue, cerr := createManagedQueue(root, "q"+strconv.Itoa(i), false, nil)
+		assert.NilError(t, cerr, "failed to create leaf queue")
+		if rng.Intn(4) != 0 {
+			queue.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{
+				"vcore": resources.Quantity(rng.Intn(4) * 100), "memory": resources.Quantity(rng.Intn(4) * 100)})
+		}
+		if rng.Intn(3) == 0 {
+			queue.guaranteedResource = resources.NewResourceFromMap(map[string]resources.Quantity{
+				"vcore": resources.Quantity(200 + rng.Intn(3)*100), "memory": resources.Quantity(200 + rng.Intn(3)*100)})
+		}
+		queue.currentPriority = int32(rng.Intn(3)) //nolint:gosec // range is small and positive
+		queue.pending = resources.NewResourceFromMap(map[string]resources.Quantity{
+			"vcore": resources.Quantity(1 + rng.Intn(3)), "memory": resources.Quantity(1 + rng.Intn(3))})
+		key := queue.sortKey(nil)
+		key.fairMax = resources.NewResourceFromMap(map[string]resources.Quantity{
+			"vcore": resources.Quantity(1000 * (1 + rng.Intn(2))), "memory": resources.Quantity(1000 * (1 + rng.Intn(2)))})
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func TestSortQueuesKeyEquivalence(t *testing.T) {
+	rng := rand.New(rand.NewSource(42)) //nolint:gosec // deterministic PRNG is the point: a reproducible input set
+	keys := newSortInputQueues(t, rng, 50)
+	variants := []struct {
+		name             string
+		sortType         policies.SortPolicy
+		considerPriority bool
+	}{
+		{"fair", policies.FairSortPolicy, false},
+		{"fair and priority", policies.FairSortPolicy, true},
+		{"fifo", policies.FifoSortPolicy, false},
+		{"fifo and priority", policies.FifoSortPolicy, true},
+	}
+	for _, variant := range variants {
+		t.Run(variant.name, func(t *testing.T) {
+			for shuffle := 0; shuffle < 5; shuffle++ {
+				input := make([]queueSortKey, len(keys))
+				copy(input, keys)
+				rng.Shuffle(len(input), func(i, j int) { input[i], input[j] = input[j], input[i] })
+				expected := refSortQueues(input, variant.sortType, variant.considerPriority)
+				sorted := sortQueue(input, variant.sortType, variant.considerPriority)
+				assert.Equal(t, queueNames(sorted), queueNames(expected), "order differs for shuffle %d", shuffle)
+			}
+		})
+	}
+}
+
+func BenchmarkSortQueues(b *testing.B) {
+	for _, state := range []string{"shares-differ", "idle", "sparse"} {
+		for _, count := range []int{1000, 5000, 10000} {
+			root, err := createRootQueue(map[string]string{"vcore": "100000000", "memory": "1000000000"})
+			if err != nil {
+				b.Fatal(err)
+			}
+			parent, err := createManagedQueue(root, "parent", true, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			rng := rand.New(rand.NewSource(42)) //nolint:gosec // deterministic PRNG is the point: the same queues every run
+			for i := 0; i < count; i++ {
+				child, cerr := createManagedQueue(parent, "team-"+strconv.Itoa(i), false, nil)
+				if cerr != nil {
+					b.Fatal(cerr)
+				}
+				if state != "sparse" || i%10 == 0 {
+					child.pending = resources.NewResourceFromMap(map[string]resources.Quantity{
+						"vcore": resources.Quantity(1 + rng.Intn(50)), "memory": resources.Quantity(1 + rng.Intn(50))})
+				}
+				if state == "shares-differ" {
+					child.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{
+						"vcore": resources.Quantity(1 + rng.Intn(100000)), "memory": resources.Quantity(1 + rng.Intn(1000000))})
+					if i%2 == 0 {
+						child.guaranteedResource = resources.NewResourceFromMap(map[string]resources.Quantity{
+							"vcore": resources.Quantity(1 + rng.Intn(100000)), "memory": resources.Quantity(1 + rng.Intn(1000000))})
+					}
+				}
+			}
+			expected := count
+			if state == "sparse" {
+				expected = (count + 9) / 10
+			}
+			b.Run(fmt.Sprintf("%s-%d", state, count), func(b *testing.B) {
+				for i := 0; i < b.N; i++ {
+					if len(parent.sortQueues()) != expected {
+						b.Fatal("unexpected queue count")
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestSortAppsNoPending(t *testing.T) {
 	var list []*Application
 
-	// stable sort is used so equal values stay where they were
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{
 		"vcore": resources.Quantity(100)})
 	input := make(map[string]*Application, 4)
@@ -305,7 +468,6 @@ func TestSortAppsNoPending(t *testing.T) {
 func TestSortAppsFifo(t *testing.T) {
 	var list []*Application
 
-	// stable sort is used so equal values stay where they were
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{
 		"vcore": resources.Quantity(100)})
 	// setup to sort descending: all apps have pending resources
@@ -339,7 +501,6 @@ func TestSortAppsFifo(t *testing.T) {
 func TestSortAppsPriorityFifo(t *testing.T) {
 	var list []*Application
 
-	// stable sort is used so equal values stay where they were
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{
 		"vcore": resources.Quantity(100)})
 	// setup to sort descending: all apps have pending resources
@@ -364,7 +525,6 @@ func TestSortAppsPriorityFifo(t *testing.T) {
 }
 
 func TestSortAppsFair(t *testing.T) {
-	// stable sort is used so equal values stay where they were
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{
 		"vcore": resources.Quantity(100)})
 	// setup to sort descending: all apps have pending resources
@@ -417,7 +577,6 @@ func TestSortAppsFair(t *testing.T) {
 }
 
 func TestSortAppsPriorityFair(t *testing.T) {
-	// stable sort is used so equal values stay where they were
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{
 		"vcore": resources.Quantity(100)})
 	// setup to sort descending: all apps have pending resources
@@ -499,6 +658,57 @@ func TestSortAppsPriorityInputOrder(t *testing.T) {
 	}
 }
 
+// apps tied on every other key come back by submission time then ID, whatever the input order
+func TestSortAppsTieOrder(t *testing.T) {
+	res := resources.NewResourceFromMap(map[string]resources.Quantity{
+		"vcore": resources.Quantity(100)})
+	baseline := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	apps := make([]*Application, 0, 4)
+	for _, appID := range []string{"app-3", "app-1", "app-2", "app-0"} {
+		app := newApplication(appID, "partition", "queue")
+		app.pending = res
+		app.submissionTime = baseline
+		if appID == "app-0" {
+			app.submissionTime = baseline.Add(time.Second)
+		}
+		apps = append(apps, app)
+	}
+	expected := []string{"app-1", "app-2", "app-3", "app-0"}
+
+	var orders [][]*Application
+	var permute func(order, rest []*Application)
+	permute = func(order, rest []*Application) {
+		if len(rest) == 0 {
+			orders = append(orders, order)
+			return
+		}
+		for i := range rest {
+			permute(append(slices.Clone(order), rest[i]), slices.Concat(rest[:i], rest[i+1:]))
+		}
+	}
+	permute(nil, apps)
+	assert.Equal(t, 24, len(orders), "every input order of the four apps")
+
+	tests := []struct {
+		name             string
+		sortType         policies.SortPolicy
+		considerPriority bool
+	}{
+		{"fair", policies.FairSortPolicy, false},
+		{"fair and priority", policies.FairSortPolicy, true},
+		{"fifo", policies.FifoSortPolicy, false},
+		{"fifo and priority", policies.FifoSortPolicy, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for perm, input := range orders {
+				list := sortFilteredApplications(input, tt.sortType, tt.considerPriority, nil)
+				assertAppListLength(t, list, expected, fmt.Sprintf("%s, permutation %d", tt.name, perm))
+			}
+		})
+	}
+}
+
 func queueNames(list []*Queue) string {
 	result := make([]string, 0)
 	for _, v := range list {
@@ -527,7 +737,6 @@ func assertAppListLength(t *testing.T, list []*Application, apps []string, name 
 func TestSortBySubmissionTime(t *testing.T) {
 	var list []*Application
 
-	// stable sort is used so equal values stay where they were
 	// let all resource have same resource but submissionTime is different
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": resources.Quantity(100)})
 	baseline := time.Now()
@@ -668,7 +877,16 @@ func TestSortApplicationsKeyEquivalence(t *testing.T) {
 					input := make([]*Application, len(apps))
 					copy(input, apps)
 					rng.Shuffle(len(input), func(i, j int) { input[i], input[j] = input[j], input[i] })
-					expected := refSortApplications(input, variant.sortType, variant.considerPriority, total.total)
+					// the stable reference over the input pre-sorted by the tie keys is the order the appended keys must produce
+					preSorted := make([]*Application, len(input))
+					copy(preSorted, input)
+					slices.SortFunc(preSorted, func(l, r *Application) int {
+						if comp := l.GetSubmissionTime().Compare(r.GetSubmissionTime()); comp != 0 {
+							return comp
+						}
+						return strings.Compare(l.ApplicationID, r.ApplicationID)
+					})
+					expected := refSortApplications(preSorted, variant.sortType, variant.considerPriority, total.total)
 					sorted := sortFilteredApplications(input, variant.sortType, variant.considerPriority, total.total)
 					assert.Equal(t, strings.Join(appIDs(sorted), ","), strings.Join(appIDs(expected), ","),
 						"order differs for %s, shuffle %d", total.name, shuffle)
@@ -682,18 +900,39 @@ func BenchmarkSortApplications(b *testing.B) {
 	// a guarantee on one resource type only: the shares mix a ratio and a raw usage
 	total := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 100000})
 	pending := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 100})
-	for _, sortType := range []policies.SortPolicy{policies.FairSortPolicy, policies.FifoSortPolicy} {
+	baseline := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fixtures := []struct {
+		name     string
+		sortType policies.SortPolicy
+		// overrides the generated priority and submission time to set how many apps tie
+		adjust func(app *Application, index int)
+	}{
+		{"fair", policies.FairSortPolicy, nil},
+		{"fifo", policies.FifoSortPolicy, nil},
+		{"fifo-tied", policies.FifoSortPolicy, func(app *Application, index int) {
+			app.askMaxPriority = 0
+			app.submissionTime = baseline
+		}},
+		{"fifo-distinct", policies.FifoSortPolicy, func(app *Application, index int) {
+			app.askMaxPriority = 0
+			app.submissionTime = baseline.Add(time.Duration(index) * time.Second)
+		}},
+	}
+	for _, fixture := range fixtures {
 		for _, count := range []int{100, 1000, 10000} {
 			rng := rand.New(rand.NewSource(42)) //nolint:gosec // deterministic PRNG is the point: the same apps every run
 			input := make(map[string]*Application, count)
-			for _, app := range newSortInputApps(rng, count) {
+			for index, app := range newSortInputApps(rng, count) {
+				if fixture.adjust != nil {
+					fixture.adjust(app, index)
+				}
 				app.allocatedResource = resources.Add(app.allocatedResource, pending)
 				app.pending = pending
 				input[app.ApplicationID] = app
 			}
-			b.Run(fmt.Sprintf("%s-%d", sortType.String(), count), func(b *testing.B) {
+			b.Run(fmt.Sprintf("%s-%d", fixture.name, count), func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
-					sortApplications(input, sortType, false, total)
+					sortApplications(input, fixture.sortType, false, total)
 				}
 			})
 		}

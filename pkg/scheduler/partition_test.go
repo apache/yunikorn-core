@@ -1359,6 +1359,78 @@ func TestCreateDeepQueueConfig(t *testing.T) {
 	assert.Equal(t, "root.level1.level2.level3.level4.level5", queue.GetQueuePath(), "root.level1.level2.level3.level4.level5 queue not found in partition")
 }
 
+func rootCaseConfig(t *testing.T, rootName string) configs.PartitionConfig {
+	t.Helper()
+	data := `
+partitions:
+  - name: default
+    queues:
+      - name: ` + rootName + `
+        parent: true
+        submitacl: "*"
+        queues:
+          - name: child
+`
+	conf, err := configs.ParseAndValidateConfig([]byte(data))
+	assert.NilError(t, err, "config with root name %s should validate", rootName)
+	return conf.Partitions[0]
+}
+
+func TestNewPartitionRootQueueCase(t *testing.T) {
+	for _, rootName := range []string{"Root", "ROOT"} {
+		t.Run(rootName, func(t *testing.T) {
+			partition, err := newPartitionContext(rootCaseConfig(t, rootName), "test", &ClusterContext{}, false)
+			assert.NilError(t, err, "partition create should not have failed")
+			defer partition.userGroupCache.Stop()
+			assert.Equal(t, partition.root.QueuePath, "root", "partition root queue path not as expected")
+		})
+	}
+}
+
+func TestUpdatePartitionRootQueueCase(t *testing.T) {
+	partition, err := newPartitionContext(rootCaseConfig(t, "root"), "test", &ClusterContext{}, false)
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+
+	err = partition.updatePartitionDetails(rootCaseConfig(t, "ROOT"))
+	assert.NilError(t, err, "partition update should not have failed")
+	assert.Assert(t, partition.GetQueue("root") != nil, "root queue not found after update")
+	assert.Assert(t, partition.GetQueue("root.child") != nil, "child queue not found after update")
+}
+
+func TestPartitionRootQueueCaseLimits(t *testing.T) {
+	user := security.UserGroup{User: "user1"}
+	limited := func(rootName string) configs.PartitionConfig {
+		conf := rootCaseConfig(t, rootName)
+		conf.Queues[0].Limits = []configs.Limit{{
+			Limit:        "root limit",
+			Users:        []string{"user1"},
+			MaxResources: map[string]string{"memory": "10"},
+		}}
+		return conf
+	}
+	expected := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 10})
+
+	setupUGM()
+	defer setupUGM()
+	partition, err := newPartitionContext(limited("ROOT"), "test", &ClusterContext{}, false)
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+	headroom := ugm.GetUserManager().Headroom("root", "app-1", user)
+	assert.Assert(t, resources.Equals(headroom, expected), "limit not applied to root after create: %v", headroom)
+
+	err = partition.updatePartitionDetails(limited("ROOT"))
+	assert.NilError(t, err, "partition update with limit failed")
+	headroom = ugm.GetUserManager().Headroom("root", "app-1", user)
+	assert.Assert(t, resources.Equals(headroom, expected), "limit not kept on reload: %v", headroom)
+
+	// a reload that drops the limit must clear it
+	err = partition.updatePartitionDetails(rootCaseConfig(t, "ROOT"))
+	assert.NilError(t, err, "partition update failed")
+	headroom = ugm.GetUserManager().Headroom("root", "app-1", user)
+	assert.Assert(t, resources.IsZero(headroom), "limit not cleared on reload: %v", headroom)
+}
+
 func TestUpdateQueues(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -1531,6 +1603,110 @@ func TestUpdateQueuesInheritedProperties(t *testing.T) {
 	assert.Assert(t, leaf != nil, "leaf queue should still exist after reload")
 	assert.Equal(t, leaf.GetProperties()[customProp], "value2",
 		"leaf should inherit updated property from parent on config reload")
+}
+
+// TestUpdateQueuesInheritedTemplate verifies that a parent queue without a child template keeps inheriting
+// the child template of its parent on config reload, that a parent queue with its own child template keeps it,
+// and that a dynamic parent queue follows the change.
+func TestUpdateQueuesInheritedTemplate(t *testing.T) {
+	maxTemplate := func(maxVcore string, maxApps uint64) configs.ChildTemplate {
+		return configs.ChildTemplate{
+			MaxApplications: maxApps,
+			Resources:       configs.Resources{Max: map[string]string{"vcore": maxVcore}},
+		}
+	}
+	partitionConf := func(rootTemplate, parentTemplate configs.ChildTemplate) configs.PartitionConfig {
+		return configs.PartitionConfig{
+			Name: "test",
+			Queues: []configs.QueueConfig{
+				{
+					Name:          "root",
+					Parent:        true,
+					SubmitACL:     "*",
+					ChildTemplate: rootTemplate,
+					Queues: []configs.QueueConfig{
+						{
+							Name:          "parent",
+							Parent:        true,
+							ChildTemplate: parentTemplate,
+							Queues: []configs.QueueConfig{
+								{
+									Name:   "nested",
+									Parent: true,
+								},
+								{
+									Name:          "own",
+									Parent:        true,
+									ChildTemplate: maxTemplate("1", 4),
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+	// creates a dynamic leaf queue and checks the limits it got from the template, no max vcore means no template
+	assertLeafLimits := func(t *testing.T, partition *PartitionContext, name string, maxVcore string, maxApps uint64) {
+		t.Helper()
+		leaf, err := partition.createQueue(name, security.UserGroup{})
+		assert.NilError(t, err, "dynamic queue create failed: %s", name)
+		var expected *resources.Resource
+		if maxVcore != "" {
+			expected, err = resources.NewResourceFromConf(map[string]string{"vcore": maxVcore})
+			assert.NilError(t, err, "resource from conf failed")
+		}
+		assert.Assert(t, resources.Equals(leaf.GetMaxResource(), expected), "unexpected max resource on %s: %s", name, leaf.GetMaxResource())
+		assert.Equal(t, leaf.GetMaxApps(), maxApps, "unexpected max applications on %s", name)
+	}
+
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+
+	// root.parent and root.parent.nested are created without a template: they inherit the template from root
+	err = partition.updatePartitionDetails(partitionConf(maxTemplate("10", 2), configs.ChildTemplate{}))
+	assert.NilError(t, err, "initial config update failed")
+	assertLeafLimits(t, partition, "root.parent.a", "10", 2)
+	assertLeafLimits(t, partition, "root.parent.nested.a", "10", 2)
+	assertLeafLimits(t, partition, "root.parent.own.a", "1", 4)
+	assertLeafLimits(t, partition, "root.parent.dynamic.a", "10", 2)
+	assertLeafLimits(t, partition, "root.dynamic.a", "10", 2)
+
+	// reload with a lower max in the root template: all parent queues below root must use it
+	err = partition.updatePartitionDetails(partitionConf(maxTemplate("5", 2), configs.ChildTemplate{}))
+	assert.NilError(t, err, "config reload failed")
+	assertLeafLimits(t, partition, "root.parent.b", "5", 2)
+	assertLeafLimits(t, partition, "root.parent.nested.b", "5", 2)
+	assertLeafLimits(t, partition, "root.parent.own.b", "1", 4)
+	assertLeafLimits(t, partition, "root.parent.dynamic.b", "5", 2)
+	assertLeafLimits(t, partition, "root.dynamic.b", "5", 2)
+
+	// reload with a template on root.parent: the parent queues below it must use that template
+	err = partition.updatePartitionDetails(partitionConf(maxTemplate("5", 2), maxTemplate("3", 1)))
+	assert.NilError(t, err, "config reload with a parent template failed")
+	assertLeafLimits(t, partition, "root.parent.c", "3", 1)
+	assertLeafLimits(t, partition, "root.parent.nested.c", "3", 1)
+	assertLeafLimits(t, partition, "root.parent.own.c", "1", 4)
+	assertLeafLimits(t, partition, "root.parent.dynamic.c", "3", 1)
+	assertLeafLimits(t, partition, "root.dynamic.c", "5", 2)
+
+	// reload without the template on root.parent: it inherits the template from root again
+	err = partition.updatePartitionDetails(partitionConf(maxTemplate("5", 2), configs.ChildTemplate{}))
+	assert.NilError(t, err, "config reload removing the parent template failed")
+	assertLeafLimits(t, partition, "root.parent.d", "5", 2)
+	assertLeafLimits(t, partition, "root.parent.nested.d", "5", 2)
+	assertLeafLimits(t, partition, "root.parent.own.d", "1", 4)
+	assertLeafLimits(t, partition, "root.parent.dynamic.d", "5", 2)
+
+	// reload without the root and parent templates: only the parent queue with its own template has one left
+	err = partition.updatePartitionDetails(partitionConf(configs.ChildTemplate{}, configs.ChildTemplate{}))
+	assert.NilError(t, err, "config reload removing the root and parent templates failed")
+	assertLeafLimits(t, partition, "root.parent.e", "", 0)
+	assertLeafLimits(t, partition, "root.parent.nested.e", "", 0)
+	assertLeafLimits(t, partition, "root.parent.own.e", "1", 4)
+	assertLeafLimits(t, partition, "root.parent.dynamic.e", "", 0)
+	assertLeafLimits(t, partition, "root.dynamic.e", "", 0)
 }
 
 func TestReAddQueues(t *testing.T) {
@@ -3014,6 +3190,36 @@ func TestCompleteApp(t *testing.T) {
 	assert.Equal(t, 1, len(partition.GetCompletedApplications()), "the partition should have 1 completed app")
 }
 
+// The app to queue mapping is only kept for active applications: completing or failing removes it.
+func TestTerminatedAppRemovesQueueMapping(t *testing.T) {
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+	completed := newApplication("completed", "default", defQueue)
+	failed := newApplication("failed", "default", defQueue)
+	for _, app := range []*objects.Application{completed, failed} {
+		err = partition.AddApplication(app)
+		assert.NilError(t, err, "no error expected while adding the application")
+		assert.Equal(t, app.GetQueue(), partition.appQueueMapping.GetQueueByAppId(app.ApplicationID), "mapping not set for %s", app.ApplicationID)
+	}
+
+	completed.SetState(objects.Completing.String())
+	err = completeApplicationAndWait(completed, partition)
+	assert.NilError(t, err, "the completed application should have been processed")
+	currentCount := len(partition.GetCompletedApplications())
+	failed.SetState(objects.Failing.String())
+	err = failed.HandleApplicationEvent(objects.FailApplication)
+	assert.NilError(t, err, "no error expected while failing the application")
+	err = common.WaitForCondition(10*time.Millisecond, time.Second, func() bool {
+		return len(partition.GetCompletedApplications()) == currentCount+1
+	})
+	assert.NilError(t, err, "the failed application should have been processed")
+
+	for _, app := range []*objects.Application{completed, failed} {
+		assert.Assert(t, partition.appQueueMapping.GetQueueByAppId(app.ApplicationID) == nil, "mapping left for %s", app.ApplicationID)
+	}
+}
+
 func TestCleanupFailedApps(t *testing.T) {
 	partition, err := newBasePartition()
 	assert.NilError(t, err, "partition create failed")
@@ -3033,6 +3239,8 @@ func TestCleanupFailedApps(t *testing.T) {
 	partition.cleanupExpiredApps()
 	assert.Equal(t, 1, len(partition.GetApplications()), "the partition should have 1 app")
 	assert.Equal(t, 0, len(partition.getAppsByState(objects.Expired.String())), "the partition should have 0 expired apps")
+	assert.Assert(t, partition.appQueueMapping.GetQueueByAppId("newApp1") == nil, "expired app should have lost its queue mapping")
+	assert.Assert(t, partition.appQueueMapping.GetQueueByAppId("newApp2") != nil, "active app should keep its queue mapping")
 }
 
 func TestCleanupCompletedApps(t *testing.T) {

@@ -41,6 +41,10 @@ const (
 	LdapSSL               = "SSL"
 )
 
+// RequestReadLimit for http request body size: 10Mb for an uncompressed config object
+// must be int64, calculation only works for specific multipliers
+const RequestReadLimit = int64(10 * 1024 * 1024)
+
 const (
 	DefaultLdapHost         = "localhost"
 	DefaultLdapPort         = 389

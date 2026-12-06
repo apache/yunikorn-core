@@ -392,6 +392,33 @@ func TestValidateConf(t *testing.T) {
 	}
 }
 
+func TestValidateConfSize(t *testing.T) {
+	// generate large content just under the limit
+	post := strings.Builder{}
+	post.Grow(int(common.RequestReadLimit) - 1)
+	for range common.RequestReadLimit {
+		post.WriteByte('a')
+	}
+	req, err := http.NewRequest("POST", "", strings.NewReader(post.String()))
+	assert.NilError(t, err, "new http request must not return an error")
+	resp := httptest.NewRecorder()
+	validateConf(resp, req)
+	assert.Equal(t, resp.Code, http.StatusOK)
+	var vcr dao.ValidateConfResponse
+	err = json.Unmarshal(resp.Body.Bytes(), &vcr)
+	assert.NilError(t, err, unmarshalError)
+	assert.Equal(t, vcr.Allowed, false, "corrupt yaml should have failed")
+	// add bytes to go over the limit
+	post.WriteString("bb")
+	req, err = http.NewRequest("POST", "", strings.NewReader(post.String()))
+	assert.NilError(t, err, "new http request must not return an error")
+	resp = httptest.NewRecorder()
+	validateConf(resp, req)
+	assert.Equal(t, resp.Code, http.StatusRequestEntityTooLarge)
+	err = json.Unmarshal(resp.Body.Bytes(), &vcr)
+	assert.NilError(t, err, unmarshalError)
+}
+
 func TestValidateConfChecksum(t *testing.T) {
 	conf, err := configs.LoadSchedulerConfigFromByteArray([]byte(baseConf))
 	assert.NilError(t, err, "unexpected error loading base config")
@@ -603,7 +630,7 @@ func TestGetConfigYAML(t *testing.T) {
 	configs.SetConfigMap(updatedExtraConf)
 
 	// check that we return yaml by default, unmarshal will error when we don't
-	req.Header.Set("Accept", "unknown")
+	req.Header.Set(HeaderAccept, "unknown")
 	resp = &MockResponseWriter{}
 	getClusterConfig(resp, req)
 	err = yaml.Unmarshal(resp.outputBytes, conf)
@@ -622,7 +649,7 @@ func TestGetConfigJSON(t *testing.T) {
 	// No err check: new request always returns correctly
 	//nolint: errcheck
 	req, _ := http.NewRequest("GET", "", nil)
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set(HeaderAccept, HeaderJSONAccept)
 	resp := &MockResponseWriter{}
 	getClusterConfig(resp, req)
 
@@ -2352,12 +2379,19 @@ func TestGetEvents(t *testing.T) {
 	prepareSchedulerContext(t)
 	// prepareSchedulerContext hides creating a new context so make sure we clean up after use
 	defer schedulerContext.Load().Stop()
+
+	// empty buffer
+	events.Init()
+	checkNoEvents(t, "")
+
 	appEvent, nodeEvent, queueEvent := addEvents(t)
 
 	checkAllEvents(t, []*si.EventRecord{appEvent, nodeEvent, queueEvent})
 
 	checkSingleEvent(t, appEvent, "count=1")
 	checkSingleEvent(t, queueEvent, "start=2")
+	// start after highest id
+	checkNoEvents(t, "start=3")
 
 	// illegal requests
 	checkIllegalBatchRequest(t, "count=xyz", `strconv.ParseUint: parsing "xyz": invalid syntax`)
@@ -2466,6 +2500,7 @@ func TestGetStream_NotFlusherImpl(t *testing.T) {
 	var req *http.Request
 	req, err := http.NewRequest("GET", "/ws/v1/events/stream", strings.NewReader(""))
 	assert.NilError(t, err)
+	req.RemoteAddr = "10.0.0.1:9889"
 	resp := &MockResponseWriter{}
 
 	getStream(resp, req)
@@ -2509,6 +2544,7 @@ func TestGetStream_Count(t *testing.T) {
 	req = req.Clone(cancelCtx)
 	defer cancel()
 	req.URL.RawQuery = "count=2"
+	req.RemoteAddr = "10.0.0.1:9889"
 	go func() {
 		time.Sleep(100 * time.Millisecond)
 		cancel()
@@ -2529,6 +2565,7 @@ func TestGetStream_Count(t *testing.T) {
 	req = req.Clone(cancelCtx)
 	defer cancel()
 	req.URL.RawQuery = "count=xyz"
+	req.RemoteAddr = "10.0.0.1:9889"
 	getStream(resp, req)
 	output = make([]byte, 256)
 	n, err = resp.Body.Read(output)
@@ -2625,6 +2662,58 @@ func TestGetStream_Limit(t *testing.T) {
 	assertGetStreamError(t, false, req, resp, http.StatusServiceUnavailable, "Too many streaming connections")
 }
 
+func TestGetStreamIllegalHost(t *testing.T) {
+	setup(t, configDefault, 1)
+	defer schedulerContext.Load().Stop()
+	ev, req := initEventsAndCreateRequest(t)
+	req = req.Clone(t.Context())
+	defer ev.Stop()
+	req.RemoteAddr = "10.0.0.1" // missing port ipv4
+	resp := httptest.NewRecorder()
+	getStream(resp, req)
+	output := make([]byte, 256)
+	n, err := resp.Body.Read(output)
+	assert.NilError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+	assertYunikornError(t, string(output[:n]), "Unable to determine requesting host")
+	req.RemoteAddr = "[2001:db8:0:1:1:1:1:1]" // missing port ipv6
+	getStream(resp, req)
+	output = make([]byte, 256)
+	n, err = resp.Body.Read(output)
+	assert.NilError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+	assertYunikornError(t, string(output[:n]), "Unable to determine requesting host")
+	req.RemoteAddr = "[2001:db8:0:1:1:1:1:1:10" // incorrect brackets for ipv6
+	getStream(resp, req)
+	output = make([]byte, 256)
+	n, err = resp.Body.Read(output)
+	assert.NilError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+	assertYunikornError(t, string(output[:n]), "Unable to determine requesting host")
+}
+
+func TestGetStreamHostHeader(t *testing.T) {
+	setup(t, configDefault, 1)
+	defer schedulerContext.Load().Stop()
+	ev, req := initEventsAndCreateRequest(t)
+	req = req.Clone(t.Context())
+	defer ev.CloseAllStreams()
+	defer ev.Stop()
+	req.RemoteAddr = "10.0.0.1:10000"
+	req.Header.Add("Host", "host_overridden")
+	go getStream(NewResponseRecorderWithDeadline(), req)
+	// wait until the StreamingLimiter.AddHost() calls
+	err := common.WaitForCondition(time.Millisecond, time.Second, func() bool {
+		streamingLimiter.Lock()
+		defer streamingLimiter.Unlock()
+		return streamingLimiter.streams == 1
+	})
+	assert.NilError(t, err)
+	streams := ev.GetEventStreams()
+	assert.Equal(t, len(streams), 1, "expected stream to be created")
+	assert.Equal(t, streams[0].Name, "10.0.0.1")
+}
+
 func assertGetStreamError(t *testing.T, withUUID bool, req *http.Request, resp any, statusCode int, expectedMsg string) {
 	t.Helper()
 	var response *http.Response
@@ -2665,9 +2754,9 @@ func initEventsAndCreateRequest(t *testing.T) (*events.EventSystemImpl, *http.Re
 	ev := events.GetEventSystem().(*events.EventSystemImpl) //nolint:errcheck
 	ev.StartServiceWithPublisher(false)
 
-	var req *http.Request
 	req, err := http.NewRequest("GET", "/ws/v1/events/stream", strings.NewReader(""))
 	assert.NilError(t, err)
+	req.RemoteAddr = "10.0.0.1:9889"
 
 	return ev, req
 }
@@ -2754,6 +2843,17 @@ func checkSingleEvent(t *testing.T, event *si.EventRecord, query string) {
 	assert.Assert(t, eventDao.InstanceUUID != "")
 	assert.Equal(t, 1, len(eventDao.EventRecords))
 	compareEvents(t, event, eventDao.EventRecords[0])
+}
+
+func checkNoEvents(t *testing.T, query string) {
+	t.Helper()
+	req, err := http.NewRequest("GET", "/ws/v1/events/batch?"+query, strings.NewReader(""))
+	assert.NilError(t, err)
+	rr := httptest.NewRecorder()
+	http.HandlerFunc(getEvents).ServeHTTP(rr, req)
+	assert.Equal(t, http.StatusOK, rr.Code)
+	// clients must get an empty list, not null
+	assert.Assert(t, strings.Contains(rr.Body.String(), `"EventRecords":[]`), "unexpected response: %s", rr.Body.String())
 }
 
 func checkIllegalBatchRequest(t *testing.T, query, msg string) {
@@ -3067,4 +3167,29 @@ func newForeignAlloc(allocationKey string, nodeID string, resAlloc *resources.Re
 		},
 		Priority: priority,
 	})
+}
+
+func Test_writeHeaders(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+	}{
+		{"get", http.MethodGet},
+		{"post", http.MethodPost},
+		{"options", http.MethodOptions},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			allowMethods := "GET, OPTIONS"
+			if tt.method == http.MethodPost {
+				allowMethods = "OPTIONS, POST"
+			}
+			w := httptest.NewRecorder()
+			writeHeaders(w, tt.method)
+			assert.Equal(t, len(w.Result().Header), 3, "expecting 3 headers by default")
+			assert.Equal(t, w.Result().Header[HeaderContentType][0], HeaderJSON)
+			assert.Equal(t, w.Result().Header[HeaderAllowHeaders][0], HeadersAllowed)
+			assert.Equal(t, w.Result().Header[HeaderAllowMethods][0], allowMethods)
+		})
+	}
 }

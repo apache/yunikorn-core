@@ -410,25 +410,32 @@ func TestQuotaChangeGetChildQueuesPreemptableResource(t *testing.T) {
 		name              string
 		parentQueue       *Queue
 		parentPreemptable *resources.Resource
+		leaf22Preempting  *resources.Resource
 		leaf111PRes       *resources.Resource
 		leaf12PRes        *resources.Resource
 		leaf211PRes       *resources.Resource
 		leaf22PRes        *resources.Resource
 	}{
-		{"normal preemptable resources  - normal distribution", parent, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100}),
+		{"normal preemptable resources  - normal distribution", parent, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100}), nil,
 			resources.NewResourceFromMap(map[string]resources.Quantity{"first": 22}), resources.NewResourceFromMap(map[string]resources.Quantity{"first": 11}),
 			resources.NewResourceFromMap(map[string]resources.Quantity{"first": 41}), resources.NewResourceFromMap(map[string]resources.Quantity{"first": 24})},
 
-		{"twice the preemptable resources - twice the normal distribution", parent, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 200}),
+		{"twice the preemptable resources - twice the normal distribution", parent, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 200}), nil,
 			resources.NewResourceFromMap(map[string]resources.Quantity{"first": 44}), resources.NewResourceFromMap(map[string]resources.Quantity{"first": 22}),
 			resources.NewResourceFromMap(map[string]resources.Quantity{"first": 83}), resources.NewResourceFromMap(map[string]resources.Quantity{"first": 49})},
 
-		{"half the preemptable resources - half the normal distribution", parent, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 50}),
+		{"half the preemptable resources - half the normal distribution", parent, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 50}), nil,
 			resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}), resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5}),
 			resources.NewResourceFromMap(map[string]resources.Quantity{"first": 20}), resources.NewResourceFromMap(map[string]resources.Quantity{"first": 12})},
+
+		{"preempting resources accounted in child queue distribution", parent, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100}),
+			resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}),
+			resources.NewResourceFromMap(map[string]resources.Quantity{"first": 22}), resources.NewResourceFromMap(map[string]resources.Quantity{"first": 11}),
+			resources.NewResourceFromMap(map[string]resources.Quantity{"first": 47}), resources.NewResourceFromMap(map[string]resources.Quantity{"first": 18})},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			leaf22.preemptingResource = tc.leaf22Preempting
 			childQueues := make(map[*Queue]*QuotaPreemptionContext)
 			getChildQueuesPreemptableResource(tc.parentQueue, tc.parentPreemptable, childQueues)
 			assert.Equal(t, len(childQueues), 4)
@@ -444,39 +451,6 @@ func TestQuotaChangeGetChildQueuesPreemptableResource(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("child queue preempting resources", func(t *testing.T) {
-		pConfig := configs.QueueConfig{Name: "parent", Parent: true}
-		p, err := NewConfiguredQueue(pConfig, nil, false, nil)
-		assert.NilError(t, err)
-
-		leaf1, err := NewConfiguredQueue(configs.QueueConfig{Name: "leaf1"}, p, false, nil)
-		assert.NilError(t, err)
-		leaf2, err := NewConfiguredQueue(configs.QueueConfig{Name: "leaf2"}, p, false, nil)
-		assert.NilError(t, err)
-
-		leaf1.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100})
-		leaf1.guaranteedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 50})
-		leaf1.preemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 50})
-
-		leaf2.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100})
-		leaf2.guaranteedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 50})
-		leaf2.preemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 0})
-
-		parentPreemptable := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 50})
-		childQueues := make(map[*Queue]*QuotaPreemptionContext)
-		getChildQueuesPreemptableResource(p, parentPreemptable, childQueues)
-
-		if _, ok := childQueues[leaf1]; ok {
-			t.Fatalf("leaf1 has no excess usage above guaranteed, should not be selected as preemption victim queue, got: %v",
-				childQueues[leaf1].preemptableResource)
-		}
-
-		assert.Assert(t, childQueues[leaf2] != nil, "leaf2 must be selected")
-		expectedLeaf2 := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 50})
-		assert.Assert(t, resources.Equals(childQueues[leaf2].preemptableResource, expectedLeaf2),
-			"expected %v, got %v", expectedLeaf2, childQueues[leaf2].preemptableResource)
-	})
 }
 
 // TestQuotaChangeGetChildQueuesPreemptableResourceWithDifferentResTypes Test child queues distribution from parent's preemptable resources under different circumstances with different resource types

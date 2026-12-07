@@ -1059,11 +1059,77 @@ func TestUpdateForeignAllocation(t *testing.T) {
 	assert.Assert(t, resources.Equals(node.GetAllocatedResource(), resources.Zero), "allocated resource has changed")
 	assert.Assert(t, resources.Equals(node.GetAvailableResource(), expectedAvailable), "avaiable resource has been updated incorrectly")
 
+	// update existing allocation after preemption preserves preempted flag
+	assert.NilError(t, allocUpd.MarkPreempted())
+	updatedRes2 := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 20, "second": 10})
+	allocUpd2 := newForeignAllocation(foreignAlloc1, nodeID1, updatedRes2)
+	prev = node.UpdateForeignAllocation(allocUpd2)
+	assert.Assert(t, prev == allocUpd, "returned previous allocation is different")
+	assert.Assert(t, node.GetAllocation(foreignAlloc1).IsPreempted(), "preempted state should be preserved across foreign allocation update")
+
 	// update non-existing allocation
 	alloc2 := newForeignAllocation(foreignAlloc2, nodeID1, allocRes)
 	prev = node.UpdateForeignAllocation(alloc2)
 	assert.Assert(t, prev == nil, "unexpected previous allocation returned")
 	assert.Assert(t, node.GetAllocation(foreignAlloc2) == alloc2, "foreign allocation not found")
+
+	// test error handling when MarkPreempted() fails on foreign allocation update
+	// scenario: existing allocation is preempted, but new allocation is already released
+	// MarkPreempted() should fail on the new allocation and error should be handled gracefully
+	alloc4 := newForeignAllocation(foreignAlloc2, nodeID1, allocRes)
+	node.AddAllocation(alloc4)
+	// mark existing as preempted
+	assert.NilError(t, alloc4.MarkPreempted())
+	assert.Assert(t, alloc4.IsPreempted(), "allocation should be marked as preempted")
+
+	// create new allocation that is already released
+	allocUpd4 := newForeignAllocation(foreignAlloc2, nodeID1, updatedRes)
+	assert.NilError(t, allocUpd4.SetReleased(true))
+	assert.Assert(t, allocUpd4.IsReleased(), "new allocation should be marked as released")
+
+	// update should handle the error gracefully (can't mark released allocation as preempted)
+	prev = node.UpdateForeignAllocation(allocUpd4)
+	assert.Assert(t, prev == alloc4, "returned previous allocation is different")
+	// new allocation should still be released
+	assert.Assert(t, allocUpd4.IsReleased(), "new allocation should remain released")
+}
+
+// TestUpdateForeignAllocationMarkPreemptedError tests the error handling when MarkPreempted() fails
+// during foreign allocation update (lines 391-396 in node.go)
+func TestUpdateForeignAllocationMarkPreemptedError(t *testing.T) {
+	node := newNode(nodeID1, map[string]resources.Quantity{"first": 100, "second": 200})
+	allocRes := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10, "second": 20})
+
+	// Create a preempted allocation
+	existingAlloc := newForeignAllocation(foreignAlloc1, nodeID1, allocRes)
+	node.AddAllocation(existingAlloc)
+	assert.NilError(t, existingAlloc.MarkPreempted())
+	assert.Assert(t, existingAlloc.IsPreempted(), "existing allocation should be preempted")
+
+	// Create a new allocation that is released
+	// When UpdateForeignAllocation tries to preserve the preempted state by calling
+	// newAlloc.MarkPreempted(), it will fail because the allocation is released.
+	// The error should be handled gracefully by logging it.
+	updatedRes := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 15, "second": 25})
+	newAlloc := newForeignAllocation(foreignAlloc1, nodeID1, updatedRes)
+	assert.NilError(t, newAlloc.SetReleased(true))
+	assert.Assert(t, newAlloc.IsReleased(), "new allocation should be released")
+
+	// Update the foreign allocation
+	// The existing allocation is preempted, so UpdateForeignAllocation will try to
+	// mark the new allocation as preempted, which should fail with
+	// "allocation is already released" error
+	prev := node.UpdateForeignAllocation(newAlloc)
+	assert.Assert(t, prev == existingAlloc, "returned allocation should be the previously existing one")
+
+	// Verify that the update happened despite the MarkPreempted() error
+	storedAlloc := node.GetAllocation(foreignAlloc1)
+	assert.Assert(t, storedAlloc == newAlloc, "node should contain the updated allocation")
+
+	// Verify resource update happened
+	expectedOccupied := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 15, "second": 25})
+	assert.Assert(t, resources.Equals(node.GetOccupiedResource(), expectedOccupied),
+		"occupied resources should be updated despite MarkPreempted() error")
 }
 
 func TestTotalResourcePrune(t *testing.T) {

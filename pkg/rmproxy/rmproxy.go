@@ -133,7 +133,15 @@ func (rmp *RMProxy) processRMReleaseAllocationEvent(event *rmevent.RMReleaseAllo
 			Released: event.ReleasedAllocations,
 		}
 		rmp.triggerUpdateAllocation(event.RmID, response)
-		metrics.GetSchedulerMetrics().AddReleasedContainers(len(event.ReleasedAllocations))
+		yunikornReleases := 0
+		for _, rel := range event.ReleasedAllocations {
+			if rel.GetApplicationID() != "" {
+				yunikornReleases++
+			}
+		}
+		if yunikornReleases > 0 {
+			metrics.GetSchedulerMetrics().AddReleasedContainers(yunikornReleases)
+		}
 	}
 
 	log.Log(log.RMProxy).Debug("Processed allocation release notification",

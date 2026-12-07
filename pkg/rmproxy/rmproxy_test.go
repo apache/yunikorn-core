@@ -27,6 +27,7 @@ import (
 	godeadlock "github.com/sasha-s/go-deadlock"
 	"gotest.tools/v3/assert"
 
+	"github.com/apache/yunikorn-core/pkg/metrics"
 	"github.com/apache/yunikorn-core/pkg/mock"
 	"github.com/apache/yunikorn-core/pkg/rmproxy/rmevent"
 	"github.com/apache/yunikorn-scheduler-interface/lib/go/si"
@@ -161,6 +162,43 @@ func TestRMProxy_ReleaseReachesCallbackWithoutReplyChannel(t *testing.T) {
 	assert.Equal(t, got.AllocationKey, release.AllocationKey)
 	assert.Equal(t, got.TerminationType, release.TerminationType)
 	assert.Equal(t, got.Message, release.Message)
+}
+
+func TestRMProxy_ForeignReleaseDoesNotIncrementContainerMetrics(t *testing.T) {
+	rmp := NewRMProxy(nil)
+	callback := &recordingReleaseCallback{}
+	rmp.rmIDToCallback["rm-test"] = callback
+
+	beforeCount, err := metrics.GetSchedulerMetrics().GetReleasedContainers()
+	assert.NilError(t, err)
+
+	event := &rmevent.RMReleaseAllocationEvent{
+		RmID: "rm-test",
+		ReleasedAllocations: []*si.AllocationRelease{
+			{
+				ApplicationID:   "",
+				PartitionName:   "default",
+				AllocationKey:   "foreign-uid-1",
+				TerminationType: si.TerminationType_PREEMPTED_BY_SCHEDULER,
+				Message:         "preempting foreign pod",
+			},
+			{
+				ApplicationID:   "app-1",
+				PartitionName:   "default",
+				AllocationKey:   "yk-alloc-1",
+				TerminationType: si.TerminationType_PREEMPTED_BY_SCHEDULER,
+				Message:         "preempting yk pod",
+			},
+		},
+	}
+
+	rmp.processRMReleaseAllocationEvent(event)
+
+	assert.Equal(t, len(callback.responses), 1)
+	assert.Equal(t, len(callback.responses[0].Released), 2)
+	afterCount, err := metrics.GetSchedulerMetrics().GetReleasedContainers()
+	assert.NilError(t, err)
+	assert.Equal(t, afterCount-beforeCount, 1, "only YuniKorn container release should increment releasedContainers metric")
 }
 
 func TestRMProxy_ProcessesEventAfterRelease(t *testing.T) {

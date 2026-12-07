@@ -3295,6 +3295,7 @@ func TestNewRecoveryQueue(t *testing.T) {
 			},
 		},
 	}
+	metrics.Reset()
 	parent, err = NewConfiguredQueue(parentConfig, nil, false, nil)
 	assert.NilError(t, err, "failed to create queue: %v", err)
 	recoveryQueue, err := NewRecoveryQueue(parent, nil)
@@ -3307,6 +3308,16 @@ func TestNewRecoveryQueue(t *testing.T) {
 	assert.Equal(t, uint64(0), recoveryQueue.maxRunningApps, "recovery queue should not have max applications")
 	_, ok := recoveryQueue.GetProperties()[configs.PriorityOffset]
 	assert.Assert(t, !ok, "recovery queue should not have the template properties")
+	// the template values are not left in the metrics
+	metricNames := []string{"yunikorn_queue_resource"}
+	want := concatQueueResourceMetric(metricNames, []string{`
+yunikorn_queue_resource{queue="root",resource="apps",state="maxRunningApps"} 0
+yunikorn_queue_resource{queue="root.@recovery@",resource="vcore",state="guaranteed"} 0
+yunikorn_queue_resource{queue="root.@recovery@",resource="vcore",state="max"} 0
+yunikorn_queue_resource{queue="root.@recovery@",resource="apps",state="maxRunningApps"} 0
+`},
+	)
+	assert.NilError(t, promtu.GatherAndCompare(prometheus.DefaultGatherer, strings.NewReader(want), metricNames...), "unexpected metrics")
 }
 
 func TestNewDynamicQueueDoesNotCreateRecovery(t *testing.T) {

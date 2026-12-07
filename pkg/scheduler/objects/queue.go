@@ -187,6 +187,14 @@ func NewRecoveryQueue(parent *Queue, appQueueMapping *AppQueueMapping) (*Queue, 
 		defer queue.Unlock()
 		queue.submitACL = security.ACL{}
 		queue.sortType = policies.FifoSortPolicy
+		// the recovery queue has no quota: remove what the child template of root set
+		queue.properties = make(map[string]string)
+		queue.maxResource = nil
+		queue.guaranteedResource = nil
+		queue.maxRunningApps = 0
+		queue.updateGuaranteedResourceMetrics()
+		queue.updateMaxResourceMetrics()
+		queue.updateMaxRunningAppsMetrics()
 	}
 	return queue, err
 }
@@ -1227,7 +1235,7 @@ func (sq *Queue) removeChildQueue(name string) {
 }
 
 // addChildQueue add a child queue to this queue.
-// note: child.isLeaf, child.isManaged and child.QueuePath must be already configured
+// note: both child.isLeaf and child.isManaged must be already configured
 func (sq *Queue) addChildQueue(child *Queue) error {
 	sq.Lock()
 	defer sq.Unlock()
@@ -1243,8 +1251,8 @@ func (sq *Queue) addChildQueue(child *Queue) error {
 	sq.childPriorities[child.Name] = child.getCurrentPriority()
 
 	if child.isLeaf {
-		// managed (configured) leaf queue and the recovery queue can't use template
-		if child.isManaged || common.IsRecoveryQueue(child.QueuePath) {
+		// managed (configured) leaf queue can't use template
+		if child.isManaged {
 			return nil
 		}
 		// try to use template if it is not nil

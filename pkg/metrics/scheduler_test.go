@@ -210,6 +210,32 @@ func TestTryNodeEvaluation(t *testing.T) {
 	verifyHistogram(t, "trynode_evaluation_milliseconds", 60, 1)
 }
 
+func TestSchedulerAddReleasedContainers(t *testing.T) {
+	sm = getSchedulerMetrics(t)
+	defer unregisterMetrics()
+
+	sm.AddReleasedContainers(5)
+	verifyMetric(t, 5, "released", "yunikorn_scheduler_container_allocation_attempt_total", dto.MetricType_COUNTER, StateLabel)
+
+	sm.AddReleasedContainers(3)
+	verifyMetric(t, 8, "released", "yunikorn_scheduler_container_allocation_attempt_total", dto.MetricType_COUNTER, StateLabel)
+}
+
+func TestSchedulerGetReleasedContainers(t *testing.T) {
+	sm = getSchedulerMetrics(t)
+	defer unregisterMetrics()
+
+	sm.AddReleasedContainers(10)
+	curr, err := sm.GetReleasedContainers()
+	assert.NilError(t, err)
+	assert.Equal(t, curr, 10)
+
+	sm.AddReleasedContainers(5)
+	curr, err = sm.GetReleasedContainers()
+	assert.NilError(t, err)
+	assert.Equal(t, curr, 15)
+}
+
 func getSchedulerMetrics(t *testing.T) *SchedulerMetrics {
 	unregisterMetrics()
 	return InitSchedulerMetrics()

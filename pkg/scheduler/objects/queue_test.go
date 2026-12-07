@@ -3030,6 +3030,7 @@ func TestQuotaPreemptionSettings(t *testing.T) {
 	}
 }
 
+//nolint:funlen // Table-driven test cases co-located for tryAcquirePreemption scenarios.
 func TestTryAcquirePreemption(t *testing.T) {
 	parentConfig := configs.QueueConfig{
 		Name:   "parent",
@@ -3107,6 +3108,24 @@ func TestTryAcquirePreemption(t *testing.T) {
 	nilMaxQueue.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1000})
 	nilMaxQueue.quotaPreemptionStartTime = time.Now()
 
+	preemptingCoversExcessQueue, err := NewConfiguredQueue(configs.QueueConfig{
+		Name:      "leaf-preempting-covers-excess",
+		Resources: leafRes,
+	}, parent, false, nil)
+	assert.NilError(t, err)
+	preemptingCoversExcessQueue.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1500})
+	preemptingCoversExcessQueue.preemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 600})
+	preemptingCoversExcessQueue.quotaPreemptionStartTime = time.Now()
+
+	preemptingStillExceedsMaxQueue, err := NewConfiguredQueue(configs.QueueConfig{
+		Name:      "leaf-preempting-still-exceeds-max",
+		Resources: leafRes,
+	}, parent, false, nil)
+	assert.NilError(t, err)
+	preemptingStillExceedsMaxQueue.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1500})
+	preemptingStillExceedsMaxQueue.preemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 400})
+	preemptingStillExceedsMaxQueue.quotaPreemptionStartTime = time.Now()
+
 	testCases := []struct {
 		name               string
 		queue              *Queue
@@ -3121,6 +3140,8 @@ func TestTryAcquirePreemption(t *testing.T) {
 		{"usage equals max resources", usageEqualsMaxQueue, false},
 		{"usage res not matching max", usageNotMatchingMaxQueue, false},
 		{"nil max resource with usage and past start time", nilMaxQueue, true},
+		{"usage minus preempting within max", preemptingCoversExcessQueue, false},
+		{"usage minus preempting still exceeds max", preemptingStillExceedsMaxQueue, true},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

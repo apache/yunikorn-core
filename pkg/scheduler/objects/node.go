@@ -266,7 +266,6 @@ func (sn *Node) getAllocations(foreign bool) []*Allocation {
 
 // Set the node to schedulable/unschedulable.
 // This will cause the node to be skipped during the scheduling cycle when false.
-// Visible for testing only
 func (sn *Node) SetSchedulable(schedulable bool) {
 	if sn.setSchedulable(schedulable) {
 		sn.notifyListeners()

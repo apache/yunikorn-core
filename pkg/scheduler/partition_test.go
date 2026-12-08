@@ -300,10 +300,50 @@ func TestRemoveNodeWithAllocations(t *testing.T) {
 	assert.Equal(t, 1, len(released), "node did not release correct allocation")
 	assert.Equal(t, 0, len(confirmed), "node did not confirm correct allocation")
 	assert.Equal(t, released[0].GetAllocationKey(), allocAllocationKey, "allocationKey returned by release not the same as on allocation")
+	assert.Assert(t, app.GetAllocationAsk(allocAllocationKey) != nil, "ask should be kept to unwind an allocation in progress")
 	// zero resource should be pruned
 	assertLimits(t, getTestUserGroup(), nil)
 
 	assert.NilError(t, err, "the event should have been processed")
+
+	// add the node back with the allocation of the pod that survived the node removal
+	node = newNodeMaxResource(nodeID1, nodeRes)
+	err = partition.AddNode(node)
+	assert.NilError(t, err, "add node to partition should not have failed")
+	_, allocCreated, err = partition.UpdateAllocation(newAllocation(allocAllocationKey, appID1, nodeID1, appRes))
+	assert.NilError(t, err)
+	assert.Check(t, allocCreated, "allocation was not added back")
+	assert.Assert(t, node.GetAllocation(allocAllocationKey) != nil, "allocation was not added back to the node")
+	assertLimits(t, getTestUserGroup(), appRes)
+}
+
+// test with the node removed after tryNode() placed the ask but before allocate() confirmed it
+func TestRemoveNodeWithAllocationInProgress(t *testing.T) {
+	setupUGM()
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+
+	defer metrics.GetSchedulerMetrics().Reset()
+	defer metrics.GetQueueMetrics(defQueue).Reset()
+
+	app := newApplication(appID1, "default", defQueue)
+	err = partition.AddApplication(app)
+	assert.NilError(t, err, "add application to partition shouldn't have failed")
+	setupNode(t, nodeID1, partition, resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10000}))
+	appRes := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000})
+	err = app.AddAllocationAsk(newAllocationAsk(allocKey, appID1, appRes))
+	assert.NilError(t, err, "ask should have been added to the app")
+
+	// go directly to the root queue, the partition would confirm the allocation before the node is removed
+	result := partition.root.TryAllocate(partition.GetNodeIterator, partition.GetFullNodeIterator, partition.GetNode, partition.IsPreemptionEnabled())
+	assert.Assert(t, result != nil && result.Request != nil, "ask wasn't placed on the node")
+	assert.Assert(t, resources.IsZero(app.GetPendingResource()), "placed ask should not be pending")
+
+	// the allocation never reached shim, allocate() must put the ask back to pending to reschedule it
+	partition.removeNode(nodeID1)
+	assert.Assert(t, partition.allocate(result) == nil, "allocation on a removed node shouldn't be confirmed")
+	assert.Assert(t, resources.Equals(app.GetPendingResource(), appRes), "ask wasn't put back to pending")
 }
 
 // test with a replacement of a placeholder: placeholder and real on the same node that gets removed

@@ -330,7 +330,7 @@ func isTrackingEnabled() bool {
 }
 
 // getRequestCapacity returns the size of an intermediate storage from the configuration, using the
-// configs.DefaultEventRequestCapacity if 0 or not defined.
+// configs.DefaultEventRequestCapacity if 0 or not defined and caps it at configs.MaxEventCapacity.
 func getRequestCapacity() uint64 {
 	capacity := common.GetConfigurationUint(configs.GetConfigMap(), configs.CMEventRequestCapacity, configs.DefaultEventRequestCapacity)
 	if capacity == 0 {
@@ -339,11 +339,18 @@ func getRequestCapacity() uint64 {
 			zap.Uint64("default", configs.DefaultEventRequestCapacity))
 		return configs.DefaultEventRequestCapacity
 	}
+	if capacity > configs.MaxEventCapacity {
+		log.Log(log.Events).Warn("Request capacity is above the maximum, using maximum",
+			zap.String("property", configs.CMEventRequestCapacity),
+			zap.Uint64("configured", capacity),
+			zap.Uint64("maximum", configs.MaxEventCapacity))
+		return configs.MaxEventCapacity
+	}
 	return capacity
 }
 
 // getRingBufferCapacity returns the ring buffer capacity from the configuration, using the
-// configs.DefaultEventRingBufferCapacity if 0 or not defined.
+// configs.DefaultEventRingBufferCapacity if 0 or not defined and caps it at configs.MaxEventCapacity.
 func getRingBufferCapacity() uint64 {
 	capacity := common.GetConfigurationUint(configs.GetConfigMap(), configs.CMEventRingBufferCapacity, configs.DefaultEventRingBufferCapacity)
 	if capacity == 0 {
@@ -351,6 +358,13 @@ func getRingBufferCapacity() uint64 {
 			zap.String("property", configs.CMEventRingBufferCapacity),
 			zap.Uint64("default", configs.DefaultEventRingBufferCapacity))
 		return configs.DefaultEventRingBufferCapacity
+	}
+	if capacity > configs.MaxEventCapacity {
+		log.Log(log.Events).Warn("Ring buffer capacity is above the maximum, using maximum",
+			zap.String("property", configs.CMEventRingBufferCapacity),
+			zap.Uint64("configured", capacity),
+			zap.Uint64("maximum", configs.MaxEventCapacity))
+		return configs.MaxEventCapacity
 	}
 	return capacity
 }

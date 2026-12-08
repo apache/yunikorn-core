@@ -111,6 +111,7 @@ func (e *eventRingBuffer) getEventsFromID(id uint64, count uint64) ([]*si.EventR
 	}
 	// limit count to the capacity
 	count = min(count, e.capacity)
+	// pos < capacity and count <= capacity, capacity is capped at configs.MaxEventCapacity: no overflow
 	// possible wrap case full buffer and pos after or on the current head
 	if e.full && pos >= e.head {
 		// first range never passes the end of the slice

@@ -60,6 +60,7 @@ type Queue struct {
 	children             map[string]*Queue         // Only for direct children, parent queue only
 	childPriorities      map[string]int32          // cached priorities for child queues
 	applications         map[string]*Application   // only for leaf queue
+	pendingApps          map[string]struct{}       // IDs of applications with pending, only for leaf queue
 	appPriorities        map[string]int32          // cached priorities for application
 	reservedApps         map[string]int            // applications reserved within this queue, with reservation count
 	parent               *Queue                    // link back to the parent in the scheduler
@@ -108,6 +109,7 @@ func newBlankQueue() *Queue {
 		children:                 make(map[string]*Queue),
 		childPriorities:          make(map[string]int32),
 		applications:             make(map[string]*Application),
+		pendingApps:              make(map[string]struct{}),
 		appPriorities:            make(map[string]int32),
 		reservedApps:             make(map[string]int),
 		allocatingAcceptedApps:   make(map[string]bool),
@@ -1063,30 +1065,34 @@ func (sq *Queue) getLastAllocationTime() time.Time {
 }
 
 // incPendingResource increments pending resource of this queue and its parents.
-func (sq *Queue) incPendingResource(delta *resources.Resource) {
+// A non-empty appID is added to or removed from this queue's pendingApps by appHasPending.
+func (sq *Queue) incPendingResource(delta *resources.Resource, appID string, appHasPending bool) {
 	// update the parent
 	if sq.parent != nil {
-		sq.parent.incPendingResource(delta)
+		sq.parent.incPendingResource(delta, "", false)
 	}
 	// update this queue
 	sq.Lock()
 	defer sq.Unlock()
+	sq.setPendingApp(appID, appHasPending)
 	sq.pending = resources.Add(sq.pending, delta)
 	sq.updatePendingResourceMetrics()
 }
 
 // decPendingResource decrements pending resource of this queue and its parents.
-func (sq *Queue) decPendingResource(delta *resources.Resource) {
+// A non-empty appID is added to or removed from this queue's pendingApps by appHasPending.
+func (sq *Queue) decPendingResource(delta *resources.Resource, appID string, appHasPending bool) {
 	if sq == nil {
 		return
 	}
 	// update the parent
 	if sq.parent != nil {
-		sq.parent.decPendingResource(delta)
+		sq.parent.decPendingResource(delta, "", false)
 	}
 	// update this queue
 	sq.Lock()
 	defer sq.Unlock()
+	sq.setPendingApp(appID, appHasPending)
 	var err error
 	sq.pending, err = resources.SubErrorNegative(sq.pending, delta)
 	if err != nil {
@@ -1100,6 +1106,18 @@ func (sq *Queue) decPendingResource(delta *resources.Resource) {
 		// If we prune the resource first and the resource become nil after pruning,
 		// the metrics will not be updated with nil resource, this is not expected.
 		sq.pending.Prune()
+	}
+}
+
+// setPendingApp adds or removes the application in pendingApps. The caller holds the queue lock.
+func (sq *Queue) setPendingApp(appID string, hasPending bool) {
+	if appID == "" {
+		return
+	}
+	if hasPending {
+		sq.pendingApps[appID] = struct{}{}
+	} else {
+		delete(sq.pendingApps, appID)
 	}
 }
 
@@ -1128,7 +1146,7 @@ func (sq *Queue) RemoveApplication(app *Application) {
 	}
 	sq.queueEvents.SendRemoveApplicationEvent(sq.QueuePath, appID)
 	if appPending := app.GetPendingResource(); !resources.IsZero(appPending) {
-		sq.decPendingResource(appPending)
+		sq.decPendingResource(appPending, appID, false)
 	}
 	// clean up the allocated resource
 	if appAllocated := app.GetAllocatedResource(); !resources.IsZero(appAllocated) {
@@ -1536,20 +1554,42 @@ func (sq *Queue) sortApplications(withPlaceholdersOnly bool) []*Application {
 		return nil
 	}
 
-	apps := sq.GetCopyOfApps()
-	if withPlaceholdersOnly {
-		for key, app := range apps {
-			if !app.HasPlaceholderAllocation() {
-				delete(apps, key)
-			}
+	sortingStart := time.Now()
+	apps := sq.getCopyOfPendingApps()
+	sortType := sq.getSortType()
+	considerPriority := sq.IsPrioritySortEnabled()
+	guaranteed := sq.GetGuaranteedResource()
+	fair := sortType == policies.FairSortPolicy
+
+	keys := make([]appSortKey, 0, len(apps))
+	for _, app := range apps {
+		if withPlaceholdersOnly && !app.HasPlaceholderAllocation() {
+			continue
+		}
+		// the set can hold an application whose pending dropped to zero since the copy was taken
+		if resources.StrictlyGreaterThanZero(app.GetPendingResource()) {
+			keys = append(keys, app.sortKey(guaranteed, fair))
 		}
 	}
-	if len(apps) == 0 {
+	if len(keys) == 0 {
 		return nil
 	}
+	sorted := sortApplications(keys, sortType, considerPriority)
+	metrics.GetSchedulerMetrics().ObserveAppSortingLatency(sortingStart)
+	return sorted
+}
 
-	// sort applications based on the sorting policy
-	return sortApplications(apps, sq.getSortType(), sq.IsPrioritySortEnabled(), sq.GetGuaranteedResource())
+// getCopyOfPendingApps returns the applications in the pending set.
+func (sq *Queue) getCopyOfPendingApps() []*Application {
+	sq.RLock()
+	defer sq.RUnlock()
+	apps := make([]*Application, 0, len(sq.pendingApps))
+	for id := range sq.pendingApps {
+		if app, ok := sq.applications[id]; ok {
+			apps = append(apps, app)
+		}
+	}
+	return apps
 }
 
 // sortQueues returns a sorted shallow copy of the queues for this parent queue.

@@ -481,7 +481,7 @@ func newTraceProbe(t *testing.T, ms *mockScheduler, queue string) *traceProbe {
 // The barrier applications are parked in a leaf queue of their own (root.barrier, and the equivalent
 // in each scenario config) that no workload submits work to. A barrier application is inert - it holds
 // no asks, so it has no pending resources, its queue has none either, and both Queue.sortQueues and
-// filterOnPendingResources drop them before any sorting or allocation attempt sees them - but that
+// Queue.sortApplications drop them before any sorting or allocation attempt sees them - but that
 // inertness must not be what keeps them out of the measurement. These goldens pin, among other things,
 // the order in which a leaf serves its applications; putting the barriers in the very queue whose
 // ordering is being pinned would make an implementation detail of the barrier mechanism a term in the

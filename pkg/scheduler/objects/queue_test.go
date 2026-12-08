@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -511,7 +512,10 @@ func TestPendingCalc(t *testing.T) {
 	var allocRes *resources.Resource
 	allocRes, err = resources.NewResourceFromConf(res)
 	assert.NilError(t, err, "failed to create basic resource")
-	leaf.incPendingResource(allocRes)
+	leaf.incPendingResource(allocRes, "app-1", true)
+	_, inSet := leaf.pendingApps["app-1"]
+	assert.Assert(t, inSet, "app with pending not added to the leaf set")
+	assert.Equal(t, len(root.pendingApps), 0, "parent queue must not track apps")
 	if !resources.Equals(root.pending, allocRes) {
 		t.Errorf("root queue pending allocation failed to increment expected %v, got %v", allocRes, root.pending)
 	}
@@ -529,7 +533,10 @@ yunikorn_queue_resource{queue="root.leaf",resource="apps",state="maxRunningApps"
 `},
 	)
 	assert.NilError(t, promtu.GatherAndCompare(prometheus.DefaultGatherer, strings.NewReader(want), metrics...), "unexpected metrics")
-	leaf.decPendingResource(allocRes)
+	leaf.decPendingResource(allocRes, "app-1", false)
+	_, inSet = leaf.pendingApps["app-1"]
+	assert.Assert(t, !inSet, "app without pending not removed from the leaf set")
+	assert.Equal(t, len(root.pendingApps), 0, "parent queue must not track apps")
 	if !resources.IsZero(root.pending) {
 		t.Errorf("root queue pending allocation failed to decrement expected 0, got %v", root.pending)
 	}
@@ -549,7 +556,9 @@ yunikorn_queue_resource{queue="root.leaf",resource="apps",state="maxRunningApps"
 	// Not allowed to go negative: both will be zero after this
 	newRes := resources.Multiply(allocRes, 2)
 	root.pending = newRes
-	leaf.decPendingResource(newRes)
+	leaf.decPendingResource(newRes, "app-1", true)
+	_, inSet = leaf.pendingApps["app-1"]
+	assert.Assert(t, inSet, "set must follow the app even when the queue pending went negative")
 	// using the get function to access the value
 	if !resources.IsZero(root.GetPendingResource()) {
 		t.Errorf("root queue pending allocation failed to decrement expected zero, got %v", root.pending)
@@ -673,9 +682,11 @@ func TestRemoveApplication(t *testing.T) {
 	assert.Equal(t, len(leaf.applications), 1, "Application was not added to the queue as expected")
 	assert.Assert(t, resources.IsZero(leaf.pending), "leaf queue pending resource not zero")
 	// update pending resources for the hierarchy
-	leaf.incPendingResource(res)
+	leaf.incPendingResource(res, app.ApplicationID, true)
+	assert.Equal(t, len(leaf.pendingApps), 1, "Application not tracked as pending")
 	leaf.RemoveApplication(app)
 	assert.Equal(t, len(leaf.applications), 0, "Application was not removed from the queue as expected")
+	assert.Equal(t, len(leaf.pendingApps), 0, "Application was not removed from the pending set")
 	assert.Assert(t, resources.IsZero(leaf.pending), "leaf queue pending resource not updated correctly")
 	assert.Assert(t, resources.IsZero(root.pending), "root queue pending resource not updated correctly")
 
@@ -836,6 +847,15 @@ func TestSortAppsWithPlaceholderAllocations(t *testing.T) {
 	assert.NilError(t, err, "could not add ask")
 	phApps = leaf.sortApplications(true)
 	assert.Equal(t, 2, len(phApps))
+
+	// pending without a placeholder allocation is not returned
+	app3 := newApplication("app-3", "default", leaf.QueuePath)
+	app3.queue = leaf
+	leaf.AddApplication(app3)
+	err = app3.AddAllocationAsk(newAllocationAsk("ask-0", "app-3", res))
+	assert.NilError(t, err, "could not add ask")
+	assert.Equal(t, 2, len(leaf.sortApplications(true)))
+	assert.Equal(t, 3, len(leaf.sortApplications(false)))
 }
 
 // This test must not test the sorter that is underlying.
@@ -865,7 +885,7 @@ func TestSortQueue(t *testing.T) {
 	var res *resources.Resource
 	res, err = resources.NewResourceFromConf(map[string]string{"first": "1"})
 	assert.NilError(t, err, "failed to create basic resource")
-	leaf.incPendingResource(res)
+	leaf.incPendingResource(res, "", false)
 	if queues := parent.sortQueues(); len(queues) != 1 {
 		t.Errorf("parent queue did not return expected queues: %v", queues)
 	}
@@ -1031,7 +1051,7 @@ func TestSortQueuesTieOrder(t *testing.T) {
 		var leaf *Queue
 		leaf, err = createManagedQueue(parent, p.name, false, nil)
 		assert.NilError(t, err, "failed to create leaf queue")
-		leaf.incPendingResource(resources.NewResourceFromMap(p.res))
+		leaf.incPendingResource(resources.NewResourceFromMap(p.res), "", false)
 		leaf.lastAllocationTime = base.Add(time.Duration(i) * time.Minute)
 		leaves = append(leaves, leaf)
 	}
@@ -1098,7 +1118,7 @@ func parentWithFairMaxLeaves(t *testing.T, rootMax string, usage map[string]reso
 		assert.NilError(t, err, "failed to create leaf queue")
 		leaf.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": used})
 		// a leaf needs a pending resource to be part of the list, see TestSortQueue
-		leaf.incPendingResource(resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1}))
+		leaf.incPendingResource(resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1}), "", false)
 	}
 	return parent
 }
@@ -4135,4 +4155,190 @@ func TestOverrideAndResetPreemptionTime(t *testing.T) {
 			}
 		})
 	}
+}
+
+// assertPendingAppsEqual checks that the pending set holds exactly the applications with pending.
+func assertPendingAppsEqual(t *testing.T, leaf *Queue, step string) {
+	t.Helper()
+	leaf.RLock()
+	got := make(map[string]struct{}, len(leaf.pendingApps))
+	for id := range leaf.pendingApps {
+		got[id] = struct{}{}
+	}
+	leaf.RUnlock()
+	want := make(map[string]struct{})
+	for id, app := range leaf.GetCopyOfApps() {
+		if resources.StrictlyGreaterThanZero(app.GetPendingResource()) {
+			want[id] = struct{}{}
+		}
+	}
+	assert.Assert(t, reflect.DeepEqual(got, want), "%s: pending set %v, applications with pending %v", step, got, want)
+}
+
+func TestQueuePendingAppsEquality(t *testing.T) {
+	setupUGM()
+	defer setupUGM()
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "root queue create failed")
+	leaf, err := createManagedQueue(root, "leaf", false, nil)
+	assert.NilError(t, err, "leaf queue create failed")
+
+	rng := rand.New(rand.NewSource(42)) //nolint:gosec // deterministic walk
+	const slots = 3
+	var apps [slots]*Application
+	var keys [slots][]string
+	applied := make(map[string]int)
+	newRes := func() *resources.Resource {
+		return resources.NewResourceFromMap(map[string]resources.Quantity{"first": resources.Quantity(1 + rng.Intn(5))})
+	}
+	for step := range 600 {
+		slot := rng.Intn(slots)
+		appID := "app-" + strconv.Itoa(slot)
+		app := apps[slot]
+		if app == nil {
+			app = newApplication(appID, "default", "root.leaf")
+			app.SetQueue(leaf)
+			leaf.AddApplication(app)
+			apps[slot] = app
+			keys[slot] = nil
+			applied["add app"]++
+			assertPendingAppsEqual(t, leaf, "add app")
+			continue
+		}
+		var key string
+		if len(keys[slot]) > 0 {
+			key = keys[slot][rng.Intn(len(keys[slot]))]
+		}
+		var op string
+		switch rng.Intn(6) {
+		case 0:
+			op = "add ask"
+			key = fmt.Sprintf("%s-ask-%d", appID, step)
+			if app.AddAllocationAsk(newAllocationAsk(key, appID, newRes())) == nil {
+				keys[slot] = append(keys[slot], key)
+				applied[op]++
+			}
+		case 1:
+			op = "allocate ask"
+			if _, err = app.AllocateAsk(key); err == nil {
+				ask := app.GetAllocationAsk(key)
+				assert.NilError(t, app.AddAllocation(ask))
+				leaf.IncAllocatedResource(ask.GetAllocatedResource(), false)
+				applied[op]++
+			}
+		case 2:
+			op = "rollback"
+			if released, rollbackErr := app.RollbackAllocation(key); rollbackErr == nil {
+				assert.NilError(t, leaf.DecAllocatedResource(released))
+				applied[op]++
+			}
+		case 3:
+			op = "remove ask"
+			if app.GetAllocationAsk(key) != nil {
+				app.RemoveAllocationAsk(key)
+				applied[op]++
+			}
+		case 4:
+			op = "resize ask"
+			if ask := app.GetAllocationAsk(key); ask != nil && !ask.IsAllocated() {
+				assert.NilError(t, app.UpdateAllocationResources(newAllocationAsk(key, appID, newRes()), false))
+				applied[op]++
+			}
+		default:
+			op = "remove app"
+			app.RemoveAllocationAsk("")
+			leaf.RemoveApplication(app)
+			apps[slot] = nil
+			applied[op]++
+		}
+		assertPendingAppsEqual(t, leaf, op)
+	}
+	for _, op := range []string{"add app", "add ask", "allocate ask", "rollback", "remove ask", "resize ask", "remove app"} {
+		assert.Assert(t, applied[op] > 0, "operation never applied: %s", op)
+	}
+}
+
+func TestQueuePendingAppsRollback(t *testing.T) {
+	setupUGM()
+	defer setupUGM()
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "root queue create failed")
+	leaf, err := createManagedQueue(root, "leaf", false, nil)
+	assert.NilError(t, err, "leaf queue create failed")
+	app := newApplication(appID1, "default", "root.leaf")
+	app.SetQueue(leaf)
+	leaf.AddApplication(app)
+
+	res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+	ask := newAllocationAsk(aKey, appID1, res)
+	assert.NilError(t, app.AddAllocationAsk(ask))
+	_, err = app.AllocateAsk(aKey)
+	assert.NilError(t, err, "ask should have been allocated")
+	assert.NilError(t, app.AddAllocation(ask))
+	assert.Equal(t, len(leaf.pendingApps), 0, "allocated app must leave the pending set")
+	assert.Equal(t, len(leaf.sortApplications(false)), 0, "app without pending must not be sorted")
+
+	_, err = app.RollbackAllocation(aKey)
+	assert.NilError(t, err, "rollback should have succeeded")
+	_, inSet := leaf.pendingApps[appID1]
+	assert.Assert(t, inSet, "rolled back app must be back in the pending set")
+	sorted := leaf.sortApplications(false)
+	assert.Equal(t, len(sorted), 1, "rolled back app must be sorted")
+	assert.Equal(t, sorted[0].ApplicationID, appID1)
+}
+
+func TestQueuePendingAppsConcurrent(t *testing.T) {
+	setupUGM()
+	defer setupUGM()
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "root queue create failed")
+	leaf, err := createManagedQueue(root, "leaf", false, nil)
+	assert.NilError(t, err, "leaf queue create failed")
+	const numApps, numAsks = 4, 6
+	apps := make([]*Application, numApps)
+	for i := range apps {
+		id := "app-" + strconv.Itoa(i)
+		apps[i] = newApplication(id, "default", "root.leaf")
+		apps[i].SetQueue(leaf)
+		leaf.AddApplication(apps[i])
+	}
+	askKey := func(app *Application, i int) string { return fmt.Sprintf("%s-ask-%d", app.ApplicationID, i) }
+	res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1})
+
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer close(done)
+		rng := rand.New(rand.NewSource(1)) //nolint:gosec // deterministic walk
+		for range 2000 {
+			app := apps[rng.Intn(numApps)]
+			key := askKey(app, rng.Intn(numAsks))
+			if rng.Intn(2) == 0 {
+				app.AddAllocationAsk(newAllocationAsk(key, app.ApplicationID, res)) //nolint:errcheck // a duplicate key is fine
+			} else {
+				app.RemoveAllocationAsk(key)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		rng := rand.New(rand.NewSource(2)) //nolint:gosec // deterministic walk
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			for _, app := range leaf.sortApplications(false) {
+				key := askKey(app, rng.Intn(numAsks))
+				if _, allocErr := app.AllocateAsk(key); allocErr == nil {
+					app.DeallocateAsk(key) //nolint:errcheck // the ask may have been removed meanwhile
+				}
+			}
+		}
+	}()
+	wg.Wait()
+	assertPendingAppsEqual(t, leaf, "after concurrent run")
 }

@@ -330,7 +330,7 @@ func isTrackingEnabled() bool {
 }
 
 // getRequestCapacity returns the size of an intermediate storage from the configuration, using the
-// configs.DefaultEventRequestCapacity if 0 or not defined and caps it at configs.MaxEventCapacity.
+// configs.DefaultEventRequestCapacity if 0 or not defined, capped at configs.MaxEventCapacity.
 func getRequestCapacity() uint64 {
 	capacity := common.GetConfigurationUint(configs.GetConfigMap(), configs.CMEventRequestCapacity, configs.DefaultEventRequestCapacity)
 	if capacity == 0 {
@@ -350,7 +350,7 @@ func getRequestCapacity() uint64 {
 }
 
 // getRingBufferCapacity returns the ring buffer capacity from the configuration, using the
-// configs.DefaultEventRingBufferCapacity if 0 or not defined and caps it at configs.MaxEventCapacity.
+// configs.DefaultEventRingBufferCapacity if 0 or not defined, capped at configs.MaxEventCapacity.
 func getRingBufferCapacity() uint64 {
 	capacity := common.GetConfigurationUint(configs.GetConfigMap(), configs.CMEventRingBufferCapacity, configs.DefaultEventRingBufferCapacity)
 	if capacity == 0 {

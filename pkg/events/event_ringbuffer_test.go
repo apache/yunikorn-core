@@ -204,6 +204,26 @@ func TestGetLastEventID(t *testing.T) {
 	assert.Equal(t, uint64(4), buffer.GetLastEventID())
 }
 
+func TestResize_Empty(t *testing.T) {
+	ringBuffer := newEventRingBuffer(10)
+
+	for _, size := range []uint64{5, 20} {
+		ringBuffer.Resize(size)
+		assert.Equal(t, size, ringBuffer.capacity)
+		assert.Equal(t, uint64(0), ringBuffer.head)
+		assert.Equal(t, false, ringBuffer.full)
+		assert.Equal(t, uint64(0), ringBuffer.getLowestID())
+		assert.Equal(t, uint64(0), ringBuffer.getLastEventID())
+	}
+
+	populate(ringBuffer, 3)
+	records, lowest, highest := ringBuffer.GetEventsFromID(0, 10)
+	assert.Equal(t, 3, len(records))
+	assert.Equal(t, uint64(0), lowest)
+	assert.Equal(t, uint64(2), highest)
+	verifyRecords(t, 0, 3, records)
+}
+
 func TestResize(t *testing.T) {
 	// Create an eventRingBuffer with an initial capacity of 10 for testing
 	ringBuffer := newEventRingBuffer(10)

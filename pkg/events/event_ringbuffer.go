@@ -236,7 +236,6 @@ func (e *eventRingBuffer) Resize(newSize uint64) {
 
 	// Calculate the index from where to start copying (the oldest event)
 	startIndex := (e.head + e.capacity - numEventsToCopy) % e.capacity
-	endIndex := (startIndex + numEventsToCopy - 1) % e.capacity
 
 	prevLowestId := e.getLowestID()
 	e.updateLowestID(initialSize, newSize)
@@ -251,11 +250,14 @@ func (e *eventRingBuffer) Resize(newSize uint64) {
 	// Copy existing events to the new buffer
 	// We determine the range of elements to copy based on the relative positions of the head and tail in the circular buffer.
 	// If the tail is ahead of the head (wrap-around scenario), we copy in two steps to ensure the correct order.
-	if endIndex >= startIndex {
-		copy(newEvents, e.events[startIndex:endIndex+1])
-	} else {
-		copy(newEvents, e.events[startIndex:])
-		copy(newEvents[e.capacity-startIndex:], e.events[:endIndex+1])
+	if numEventsToCopy > 0 {
+		endIndex := (startIndex + numEventsToCopy - 1) % e.capacity
+		if endIndex >= startIndex {
+			copy(newEvents, e.events[startIndex:endIndex+1])
+		} else {
+			copy(newEvents, e.events[startIndex:])
+			copy(newEvents[e.capacity-startIndex:], e.events[:endIndex+1])
+		}
 	}
 
 	e.capacity = newSize

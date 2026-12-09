@@ -300,10 +300,50 @@ func TestRemoveNodeWithAllocations(t *testing.T) {
 	assert.Equal(t, 1, len(released), "node did not release correct allocation")
 	assert.Equal(t, 0, len(confirmed), "node did not confirm correct allocation")
 	assert.Equal(t, released[0].GetAllocationKey(), allocAllocationKey, "allocationKey returned by release not the same as on allocation")
+	assert.Assert(t, app.GetAllocationAsk(allocAllocationKey) != nil, "ask should be kept to unwind an allocation in progress")
 	// zero resource should be pruned
 	assertLimits(t, getTestUserGroup(), nil)
 
 	assert.NilError(t, err, "the event should have been processed")
+
+	// add the node back with the allocation of the pod that survived the node removal
+	node = newNodeMaxResource(nodeID1, nodeRes)
+	err = partition.AddNode(node)
+	assert.NilError(t, err, "add node to partition should not have failed")
+	_, allocCreated, err = partition.UpdateAllocation(newAllocation(allocAllocationKey, appID1, nodeID1, appRes))
+	assert.NilError(t, err)
+	assert.Check(t, allocCreated, "allocation was not added back")
+	assert.Assert(t, node.GetAllocation(allocAllocationKey) != nil, "allocation was not added back to the node")
+	assertLimits(t, getTestUserGroup(), appRes)
+}
+
+// test with the node removed after tryNode() placed the ask but before allocate() confirmed it
+func TestRemoveNodeWithAllocationInProgress(t *testing.T) {
+	setupUGM()
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+
+	defer metrics.GetSchedulerMetrics().Reset()
+	defer metrics.GetQueueMetrics(defQueue).Reset()
+
+	app := newApplication(appID1, "default", defQueue)
+	err = partition.AddApplication(app)
+	assert.NilError(t, err, "add application to partition shouldn't have failed")
+	setupNode(t, nodeID1, partition, resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10000}))
+	appRes := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000})
+	err = app.AddAllocationAsk(newAllocationAsk(allocKey, appID1, appRes))
+	assert.NilError(t, err, "ask should have been added to the app")
+
+	// go directly to the root queue, the partition would confirm the allocation before the node is removed
+	result := partition.root.TryAllocate(partition.GetNodeIterator, partition.GetFullNodeIterator, partition.GetNode, partition.IsPreemptionEnabled())
+	assert.Assert(t, result != nil && result.Request != nil, "ask wasn't placed on the node")
+	assert.Assert(t, resources.IsZero(app.GetPendingResource()), "placed ask should not be pending")
+
+	// the allocation never reached shim, allocate() must put the ask back to pending to reschedule it
+	partition.removeNode(nodeID1)
+	assert.Assert(t, partition.allocate(result) == nil, "allocation on a removed node shouldn't be confirmed")
+	assert.Assert(t, resources.Equals(app.GetPendingResource(), appRes), "ask wasn't put back to pending")
 }
 
 // test with a replacement of a placeholder: placeholder and real on the same node that gets removed
@@ -1429,6 +1469,102 @@ func TestPartitionRootQueueCaseLimits(t *testing.T) {
 	assert.NilError(t, err, "partition update failed")
 	headroom = ugm.GetUserManager().Headroom("root", "app-1", user)
 	assert.Assert(t, resources.IsZero(headroom), "limit not cleared on reload: %v", headroom)
+}
+
+// queueCaseConfig returns a config with queue names that contain upper case letters, with or without limits.
+func queueCaseConfig(t *testing.T, withLimits bool) configs.PartitionConfig {
+	t.Helper()
+	userLimits := ""
+	groupLimits := ""
+	if withLimits {
+		userLimits = `
+            limits:
+              - limit: named user
+                users: [user1]
+                maxresources: {memory: 10}
+              - limit: any user
+                users: ["*"]
+                maxresources: {memory: 20}
+                maxapplications: 1`
+		groupLimits = `
+            limits:
+              - limit: named group
+                groups: [group1]
+                maxresources: {memory: 30}
+              - limit: any group
+                groups: ["*"]
+                maxresources: {memory: 40}`
+	}
+	data := `
+partitions:
+  - name: default
+    queues:
+      - name: root
+        parent: true
+        submitacl: "*"
+        queues:
+          - name: Users` + userLimits + `
+          - name: Groups
+            parent: true` + groupLimits + `
+`
+	conf, err := configs.ParseAndValidateConfig([]byte(data))
+	assert.NilError(t, err, "config with upper case queue names should validate")
+	return conf.Partitions[0]
+}
+
+// TestPartitionQueueNameCaseLimits verifies that the limits on queues with upper case letters in the config apply to
+// the queues the scheduler creates, which have lower case names, and to the dynamic queues below them.
+func TestPartitionQueueNameCaseLimits(t *testing.T) {
+	setupUGM()
+	defer setupUGM()
+	partition, err := newPartitionContext(queueCaseConfig(t, true), "test", &ClusterContext{}, false)
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+	users := partition.GetQueue("root.users")
+	assert.Assert(t, users != nil, "configured queue root.users not found")
+	groups, err := partition.createQueue("root.groups.ns1", security.UserGroup{User: "user3"})
+	assert.NilError(t, err, "dynamic queue create failed")
+
+	tests := []struct {
+		name   string
+		queue  *objects.Queue
+		user   security.UserGroup
+		memory resources.Quantity
+	}{
+		{"named user", users, security.UserGroup{User: "user1"}, 10},
+		{"wildcard user", users, security.UserGroup{User: "user2"}, 20},
+		{"named group", groups, security.UserGroup{User: "user3", Groups: []string{"group1"}}, 30},
+		{"wildcard group", groups, security.UserGroup{User: "user4", Groups: []string{"group2"}}, 40},
+	}
+	// use a new application ID in each step: an application is linked to its group the first time it is checked
+	assertLimits := func(step string, limited bool) {
+		t.Helper()
+		for _, tt := range tests {
+			headroom := ugm.GetUserManager().Headroom(tt.queue.QueuePath, step+"-"+tt.user.User, tt.user)
+			if limited {
+				expected := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": tt.memory})
+				assert.Assert(t, resources.Equals(headroom, expected), "%s limit not applied on %s after %s: %v", tt.name, tt.queue.QueuePath, step, headroom)
+			} else {
+				assert.Assert(t, resources.IsZero(headroom), "%s limit not cleared on %s after %s: %v", tt.name, tt.queue.QueuePath, step, headroom)
+			}
+		}
+	}
+	assertLimits("create", true)
+
+	err = partition.updatePartitionDetails(queueCaseConfig(t, true))
+	assert.NilError(t, err, "partition update with limits failed")
+	assertLimits("reload", true)
+
+	// the wildcard user limit allows one application
+	wildcardUser := tests[1].user
+	ugm.GetUserManager().IncreaseTrackedResource(users.QueuePath, "app-1", resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1}), wildcardUser)
+	assert.Assert(t, !ugm.GetUserManager().CanRunApp(users.QueuePath, "app-2", wildcardUser), "max applications not applied on %s", users.QueuePath)
+
+	// a reload that drops the limits must clear them
+	err = partition.updatePartitionDetails(queueCaseConfig(t, false))
+	assert.NilError(t, err, "partition update without limits failed")
+	assertLimits("drop", false)
+	assert.Assert(t, ugm.GetUserManager().CanRunApp(users.QueuePath, "app-2", wildcardUser), "max applications not cleared on %s", users.QueuePath)
 }
 
 func TestUpdateQueues(t *testing.T) {

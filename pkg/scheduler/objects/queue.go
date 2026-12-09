@@ -1327,8 +1327,10 @@ func (sq *Queue) RemoveQueue() bool {
 	}
 	log.Log(log.SchedQueue).Info("removing queue", zap.String("queue", sq.QueuePath))
 	sq.removeMetrics()
-	// root is always managed and is the only queue with a nil parent: no need to guard
-	sq.parent.removeChildQueue(sq.Name)
+	// root has no parent: it is removed when the partition is removed
+	if sq.parent != nil {
+		sq.parent.removeChildQueue(sq.Name)
+	}
 	sq.queueEvents.SendRemoveQueueEvent(sq.QueuePath, sq.isManaged)
 	return true
 }

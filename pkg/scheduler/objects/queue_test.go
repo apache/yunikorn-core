@@ -305,6 +305,25 @@ func TestManagedSubQueues(t *testing.T) {
 	}
 }
 
+// Root has no parent: removing it once the partition is removed must not panic.
+func TestRemoveRootQueue(t *testing.T) {
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "queue create failed")
+	var leaf *Queue
+	leaf, err = createManagedQueue(root, "leaf", false, nil)
+	assert.NilError(t, err, "failed to create leaf queue")
+
+	assert.Assert(t, !root.RemoveQueue(), "running root queue should not have been removed")
+
+	// marking root for removal marks all queues for removal
+	root.MarkQueueForRemoval()
+	assert.Assert(t, root.IsDraining(), "root queue is not marked for removal")
+	assert.Assert(t, !root.RemoveQueue(), "root queue should not have been removed as it has a child")
+	assert.Assert(t, leaf.RemoveQueue(), "leaf queue should have been removed")
+	assert.Equal(t, 0, len(root.children), "leaf queue was not removed from root")
+	assert.Assert(t, root.RemoveQueue(), "root queue should have been removed")
+}
+
 func TestDynamicSubQueues(t *testing.T) {
 	// create the root
 	root, err := createRootQueue(nil)

@@ -132,7 +132,7 @@ func processConfigMapCallbacks() {
 func getConfigMapCallbacks() []func() {
 	configMapLock.RLock()
 	defer configMapLock.RUnlock()
-	result := make([]func(), 0)
+	result := make([]func(), 0, len(configMapCallbacks))
 	for _, callback := range configMapCallbacks {
 		result = append(result, callback)
 	}

@@ -114,7 +114,7 @@ func NewAllocationFromSI(alloc *si.Allocation) *Allocation {
 	if foreignType, ok := alloc.AllocationTags[siCommon.Foreign]; ok {
 		foreign = true
 		switch foreignType {
-		case siCommon.AllocTypeStatic:
+		case siCommon.AllocTypeStatic, siCommon.AllocTypeNonPreemptable:
 			preemptable = false
 		case siCommon.AllocTypeDefault:
 		default:

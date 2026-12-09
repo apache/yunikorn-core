@@ -3605,6 +3605,17 @@ func TestInitWorkingState_ForeignVictims(t *testing.T) {
 	resNoMatch := resources.NewResourceFromMap(map[string]resources.Quantity{"second": 5})
 
 	staticForeign := createForeignAllocation("foreign-static", nodeID1, resMatch, 1, false, true, false)
+	nonPreemptableForeign := NewAllocationFromSI(&si.Allocation{
+		AllocationKey:    "foreign-non-preemptable",
+		AllocationTags:   map[string]string{siCommon.Foreign: siCommon.AllocTypeNonPreemptable},
+		ResourcePerAlloc: resMatch.ToProto(),
+		Priority:         1,
+		NodeID:           nodeID1,
+		PreemptionPolicy: &si.PreemptionPolicy{
+			AllowPreemptSelf:  false,
+			AllowPreemptOther: false,
+		},
+	})
 	dsForeign := createForeignAllocation("foreign-ds", nodeID1, resMatch, 1, false, false, true)
 	preemptedForeign := createForeignAllocation("foreign-preempted", nodeID1, resMatch, 1, true, false, false)
 	assert.NilError(t, preemptedForeign.MarkPreempted())
@@ -3618,7 +3629,7 @@ func TestInitWorkingState_ForeignVictims(t *testing.T) {
 	eligibleMidPrio := createForeignAllocation("foreign-mid-prio", nodeID1, resMatch, 5, true, false, false)
 
 	for _, fAlloc := range []*Allocation{
-		staticForeign, dsForeign, preemptedForeign, releasedForeign,
+		staticForeign, nonPreemptableForeign, dsForeign, preemptedForeign, releasedForeign,
 		noMatchForeign, equalPrioForeign, higherPrioForeign,
 		eligibleOptedOut, eligibleMidPrio, eligibleLowPrio,
 	} {
@@ -3694,6 +3705,60 @@ func TestTryPreemption_ForeignVictimOnNode(t *testing.T) {
 	assert.Equal(t, len(releaseEvent.ReleasedAllocations), 1)
 	assert.Equal(t, releaseEvent.ReleasedAllocations[0].AllocationKey, "foreign-1")
 	assert.Equal(t, releaseEvent.ReleasedAllocations[0].TerminationType, si.TerminationType_PREEMPTED_BY_SCHEDULER)
+}
+
+func TestTryPreemption_NonPreemptableForeignAllocationSkipped(t *testing.T) {
+	appQueueMapping := NewAppQueueMapping()
+	node1 := newNode(nodeID1, map[string]resources.Quantity{"first": 10})
+	node2 := newNode(nodeID2, map[string]resources.Quantity{"first": 10})
+	iterator := getNodeIteratorFn(node1, node2)
+	rootQ, err := createRootQueue(map[string]string{"first": "20"})
+	assert.NilError(t, err)
+	childQ, err := createManagedQueueGuaranteed(rootQ, "child", false, map[string]string{"first": "20"}, map[string]string{"first": "10"}, appQueueMapping)
+	assert.NilError(t, err)
+
+	// node1 only has a non-preemptable foreign allocation (e.g. YuniKorn control-plane pod)
+	nonPreemptable := NewAllocationFromSI(&si.Allocation{
+		AllocationKey:    "yk-control-plane",
+		AllocationTags:   map[string]string{siCommon.Foreign: siCommon.AllocTypeNonPreemptable},
+		ResourcePerAlloc: resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}).ToProto(),
+		Priority:         0,
+		NodeID:           nodeID1,
+		PreemptionPolicy: &si.PreemptionPolicy{
+			AllowPreemptSelf:  false,
+			AllowPreemptOther: false,
+		},
+	})
+	assert.Check(t, node1.TryAddAllocation(nonPreemptable))
+
+	// node2 has a regular foreign allocation that opted out via annotation (soft preference)
+	optedOutForeign := createForeignAllocation("foreign-opted-out", nodeID2, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}), 1, false, false, false)
+	assert.Check(t, node2.TryAddAllocation(optedOutForeign))
+
+	app, ask, err := creatApp2(childQ, map[string]resources.Quantity{"first": 5}, "ask-1", appQueueMapping)
+	assert.NilError(t, err)
+	ask.priority = 10
+
+	releaseReceived := make(chan *rmevent.RMReleaseAllocationEvent, 1)
+	app.rmEventHandler = &mockAppEventHandler{callback: func(ev any) {
+		if releaseEvent, ok := ev.(*rmevent.RMReleaseAllocationEvent); ok {
+			releaseReceived <- releaseEvent
+		}
+	}}
+
+	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 20})
+	preemptor := NewPreemptor(app, headRoom, 30*time.Second, ask, iterator(), false)
+
+	result, ok := preemptor.TryPreemption()
+	assert.Assert(t, ok, "expected preemption to succeed using node2")
+	assert.Assert(t, result != nil)
+	assert.Equal(t, result.NodeID, nodeID2)
+	assert.Check(t, !nonPreemptable.IsPreempted(), "non-preemptable foreign allocation must never be preempted")
+	assert.Check(t, optedOutForeign.IsPreempted(), "opted-out regular foreign allocation on node2 should be preempted instead")
+
+	releaseEvent := waitForRMReleaseEvent(t, releaseReceived)
+	assert.Equal(t, len(releaseEvent.ReleasedAllocations), 1)
+	assert.Equal(t, releaseEvent.ReleasedAllocations[0].AllocationKey, "foreign-opted-out")
 }
 
 func TestTryPreemption_ForeignVictimDoesNotFreeQueueHeadroom(t *testing.T) {

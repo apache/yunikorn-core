@@ -3163,6 +3163,11 @@ func TestTryAcquirePreemption(t *testing.T) {
 	assert.Assert(t, !usageEqualsMaxQueue.tryAcquirePreemption(), "preemption must not fire when usage equals max")
 	assert.Assert(t, usageEqualsMaxQueue.quotaPreemptionStartTime.IsZero(), "start time must be cleared when usage equals max")
 
+	// start time must NOT be cleared when only in-flight preempting resources cover the excess.
+	preemptingCoversExcessQueue.quotaPreemptionStartTime = time.Now()
+	assert.Assert(t, !preemptingCoversExcessQueue.tryAcquirePreemption(), "preemption must not fire when preempting covers excess")
+	assert.Assert(t, !preemptingCoversExcessQueue.quotaPreemptionStartTime.IsZero(), "start time must remain set when only preempting covers excess")
+
 	// successful acquisition sets isQuotaPreemptionRunning to true.
 	// re-arm parent: table test called setQuotaPreemptionState(false) which cleared the start time.
 	parent.quotaPreemptionStartTime = time.Now()

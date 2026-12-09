@@ -551,10 +551,13 @@ func (sq *Queue) tryAcquirePreemption() bool {
 	if !sq.isManaged || sq.isQuotaPreemptionRunning {
 		return false
 	}
-	// usage is below max: no need to trigger. Happens if the queue drops below the new max when pods stop.
+	// usage is below max: no need to trigger. Happens if the queue drops below the new max when pods stop,
+	// or if in-flight preempting resources already cover the excess.
 	used := resources.SubOnlyExisting(sq.allocatedResource, sq.preemptingResource)
 	if sq.maxResource.StrictlyGreaterThanOrEqualsOnlyExisting(used) {
-		sq.quotaPreemptionStartTime = time.Time{}
+		if sq.maxResource.StrictlyGreaterThanOrEqualsOnlyExisting(sq.allocatedResource) {
+			sq.quotaPreemptionStartTime = time.Time{}
+		}
 		return false
 	}
 	// trigger if the time is right

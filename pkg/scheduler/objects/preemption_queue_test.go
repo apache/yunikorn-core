@@ -455,3 +455,43 @@ func getPreemptableResource(rootQ *Queue, parentQ *Queue, childQ1 *Queue, childQ
 	cRemaining2 := qpsChild2.GetPreemptableResource()
 	return rootRemaining, pRemaining, cRemaining1, cRemaining2
 }
+
+func TestGetRemainingGuaranteedResource_PrefixCollision(t *testing.T) {
+	rootQ, parentQ, childQ1, childQ2, childQ3 := setup(t)
+	resetQueueResources(rootQ, parentQ, childQ1, childQ2)
+
+	// "root.parent" has guaranteed = 5, allocated = 0 -> remaining guaranteed should be 5
+	parentQ.guaranteedResource = smallestRes
+	// Unrelated askQueue "root.parent1.child3" also has starving guaranteed = 5
+	childQ3.guaranteedResource = smallestRes
+
+	_, qpsParent, _, qpsChild2 := createQPSCache(rootQ, parentQ, childQ1, childQ2, childQ3)
+	assert.Assert(t, resources.Equals(qpsParent.GetRemainingGuaranteedResource(), smallestRes))
+	assert.Assert(t, resources.Equals(qpsChild2.GetRemainingGuaranteedResource(), smallestRes))
+}
+
+func TestIsAncestorOf(t *testing.T) {
+	var nilQPS *QueuePreemptionSnapshot
+	rootQ, parentQ, childQ1, childQ2, childQ3 := setup(t)
+	qpsRoot, qpsParent, _, qpsChild2 := createQPSCache(rootQ, parentQ, childQ1, childQ2, childQ3)
+	qpsChild3 := childQ3.createPreemptionSnapshot(make(map[string]*QueuePreemptionSnapshot), childQ3.QueuePath)
+
+	tests := []struct {
+		name     string
+		qps      *QueuePreemptionSnapshot
+		other    *QueuePreemptionSnapshot
+		expected bool
+	}{
+		{name: "nil receiver", qps: nilQPS, other: qpsChild2, expected: false},
+		{name: "nil target", qps: qpsParent, other: nilQPS, expected: false},
+		{name: "direct parent is ancestor", qps: qpsParent, other: qpsChild2, expected: true},
+		{name: "root is ancestor", qps: qpsRoot, other: qpsChild2, expected: true},
+		{name: "prefix collision non-ancestor", qps: qpsParent, other: qpsChild3, expected: false},
+		{name: "self is not ancestor", qps: qpsChild2, other: qpsChild2, expected: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, tc.qps.isAncestorOf(tc.other))
+		})
+	}
+}

@@ -2341,6 +2341,53 @@ func TestCanReplace(t *testing.T) {
 	}
 }
 
+// Removing a pending placeholder must count it as timed out so the real ask is not stuck waiting
+// for a replacement that can never happen (YUNIKORN-3668).
+func TestRemovePendingPlaceholderAskUnblocksRealAsk(t *testing.T) {
+	setupUGM()
+
+	rootQ, err := createRootQueue(map[string]string{"first": "5"})
+	assert.NilError(t, err)
+	childQ, err := createManagedQueue(rootQ, "child", false, map[string]string{"first": "5"})
+	assert.NilError(t, err)
+
+	app := newApplication(appID1, "default", "root.child")
+	app.SetQueue(childQ)
+	app.gangSchedulingStyle = Soft
+	childQ.applications[appID1] = app
+
+	res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+	phAsk := newAllocationAskTG("ph-ask", appID1, tg1, res)
+	err = app.AddAllocationAsk(phAsk)
+	assert.NilError(t, err, "placeholder ask should have been added")
+	assertPlaceholderData(t, app, tg1, 1, 0, 0, res)
+	assert.Assert(t, app.canReplace(newAllocationAskAll("real-probe", appID1, tg1, res, false, 0)),
+		"real ask should wait for a pending placeholder that is still tracked")
+
+	assert.Equal(t, 0, app.RemoveAllocationAsk("ph-ask"), "pending placeholder had no reservation")
+	assertPlaceholderData(t, app, tg1, 1, 1, 0, res)
+	assert.Assert(t, app.IsCompleting(), "removing the last pending ask with nothing allocated should complete the app")
+
+	realAsk := newAllocationAskAll("real-ask", appID1, tg1, res, false, 0)
+	err = app.AddAllocationAsk(realAsk)
+	assert.NilError(t, err, "real ask should revive the application")
+	assert.Assert(t, app.IsRunning() || app.IsAccepted(), "app should leave Completing after the real ask is added")
+	assert.Assert(t, !app.canReplace(realAsk),
+		"real ask must not wait for a placeholder that was never allocated")
+
+	node := newNode(nodeID1, map[string]resources.Quantity{"first": 5})
+	nodeMap := map[string]*Node{nodeID1: node}
+	iterator := getNodeIteratorFn(node)
+	getNode := func(nodeID string) *Node {
+		return nodeMap[nodeID]
+	}
+	preemptionAttemptsRemaining := 0
+	result := app.tryAllocate(node.GetAvailableResource(), true, 30*time.Second, &preemptionAttemptsRemaining, iterator, iterator, getNode)
+	assert.Assert(t, result != nil, "real ask should allocate after the pending placeholder was released")
+	assert.Equal(t, "real-ask", result.Request.GetAllocationKey())
+	assert.Equal(t, nodeID1, result.NodeID)
+}
+
 func TestTryRequiredNode(t *testing.T) {
 	node := newNode(nodeID1, map[string]resources.Quantity{"first": 5})
 	nodeMap := map[string]*Node{nodeID1: node}

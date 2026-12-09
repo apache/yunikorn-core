@@ -737,6 +737,12 @@ func (sa *Application) removeAsksInternal(allocKey string, detail si.EventRecord
 				// time, so scanning for it here would only ever be a guaranteed full-slice miss.
 				sa.removeFromPriorities(ask.GetPriority())
 				sa.sortedRequests.remove(ask)
+				// a pending placeholder that is removed can never be replaced: track it as timed out
+				if ask.IsPlaceholder() {
+					if phData, ok := sa.placeholderData[ask.GetTaskGroup()]; ok {
+						phData.TimedOut++
+					}
+				}
 			}
 			delete(sa.requests, allocKey)
 			sa.appEvents.SendRemoveAskEvent(sa.ApplicationID, ask.allocationKey, ask.GetAllocatedResource(), detail)

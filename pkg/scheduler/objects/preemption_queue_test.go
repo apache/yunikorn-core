@@ -487,6 +487,7 @@ func TestIsAncestorOf(t *testing.T) {
 		{name: "direct parent is ancestor", qps: qpsParent, other: qpsChild2, expected: true},
 		{name: "root is ancestor", qps: qpsRoot, other: qpsChild2, expected: true},
 		{name: "prefix collision non-ancestor", qps: qpsParent, other: qpsChild3, expected: false},
+		{name: "self is not ancestor", qps: qpsChild2, other: qpsChild2, expected: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

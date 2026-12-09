@@ -495,6 +495,11 @@ func TestNewForeignAllocFromSI(t *testing.T) {
 	alloc = NewAllocationFromSI(siAlloc)
 	assert.Assert(t, !alloc.IsPreemptable())
 
+	// non-preemptable
+	siAlloc.AllocationTags[siCommon.Foreign] = siCommon.AllocTypeNonPreemptable
+	alloc = NewAllocationFromSI(siAlloc)
+	assert.Assert(t, !alloc.IsPreemptable())
+
 	// illegal value for foreign type
 	siAlloc.AllocationTags[siCommon.Foreign] = "xyz"
 	alloc = NewAllocationFromSI(siAlloc)

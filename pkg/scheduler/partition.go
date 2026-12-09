@@ -923,6 +923,8 @@ func (pc *PartitionContext) removeNodeAllocations(node *objects.Node) ([]*object
 			}
 		}
 		// check allocations on the app
+		// the ask must stay, allocate() needs it to unwind an allocation in progress
+		// UpdateAllocation() replaces it when shim adds the allocation back for a pod that survived the node removal
 		if app.RemoveAllocation(allocationKey, si.TerminationType_UNKNOWN_TERMINATION_TYPE) == nil {
 			log.Log(log.SchedPartition).Info("allocation is not found, skipping while removing the node",
 				zap.String("allocationKey", allocationKey),
@@ -1363,6 +1365,17 @@ func (pc *PartitionContext) UpdateAllocation(alloc *objects.Allocation) (bool, b
 
 	// check to see if allocation exists already on app
 	existing := app.GetAllocationAsk(allocationKey)
+
+	// node removal keeps the asks of the removed allocations to unwind allocations in progress
+	// replace the ask when the shim adds the allocation back for a pod that survived the removal
+	if existing != nil && allocated && existing.IsAllocated() && !app.IsAllocationAssignedToApp(existing) {
+		log.Log(log.SchedPartition).Info("replacing the ask of an allocation removed with its node",
+			zap.String("partitionName", pc.Name),
+			zap.String("appID", applicationID),
+			zap.String("allocationKey", allocationKey))
+		pc.decReservationCount(app.RemoveAllocationAsk(allocationKey))
+		existing = nil
+	}
 
 	// handle new allocation
 	if existing == nil {

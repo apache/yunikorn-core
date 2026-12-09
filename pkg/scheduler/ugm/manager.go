@@ -387,7 +387,8 @@ func (m *Manager) internalProcessConfig(cur configs.QueueConfig, queuePath strin
 	}
 	if len(cur.Queues) > 0 {
 		for _, child := range cur.Queues {
-			childQueuePath := queuePath + configs.DOT + child.Name
+			// queue names are lower case in the scheduler, the limits must use the same queue path
+			childQueuePath := queuePath + configs.DOT + strings.ToLower(child.Name)
 			if err := m.internalProcessConfig(child, childQueuePath, newUserLimits, newGroupLimits, newUserWildCardLimitsConfig, newGroupWildCardLimitsConfig, newConfiguredGroups); err != nil {
 				return err
 			}

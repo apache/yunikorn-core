@@ -1061,6 +1061,13 @@ func TestAddAppForcedWithPlacement(t *testing.T) {
 				Parent:    true,
 				SubmitACL: "*",
 				Queues:    nil,
+				ChildTemplate: configs.ChildTemplate{
+					MaxApplications: 2,
+					Resources: configs.Resources{
+						Max:        map[string]string{"vcore": "1"},
+						Guaranteed: map[string]string{"vcore": "500m"},
+					},
+				},
 			},
 		},
 		PlacementRules: []configs.PlacementRule{
@@ -1082,6 +1089,12 @@ func TestAddAppForcedWithPlacement(t *testing.T) {
 	err = partition.AddApplication(app)
 	assert.NilError(t, err, "failed to add app to tagged queue")
 	assert.Equal(t, "root.test", app.GetQueuePath(), "app assigned to wrong queue")
+	// a dynamic leaf gets the child template of root
+	templateMax := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000})
+	templateGuaranteed := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 500})
+	assert.Assert(t, resources.Equals(templateMax, app.GetQueue().GetMaxQueueSet()), "dynamic queue should have the template max")
+	assert.Assert(t, resources.Equals(templateGuaranteed, app.GetQueue().GetGuaranteedResource()), "dynamic queue should have the template guaranteed")
+	assert.Equal(t, uint64(2), app.GetQueue().GetMaxApps(), "dynamic queue should have the template max applications")
 
 	// add a second app without a tag rule
 	app2 := newApplicationTags(appID2, "default", "root.untagged", map[string]string{})
@@ -1095,6 +1108,11 @@ func TestAddAppForcedWithPlacement(t *testing.T) {
 	err = partition.AddApplication(app2)
 	assert.NilError(t, err, "failed to add app2 to tagged queue")
 	assert.Equal(t, common.RecoveryQueueFull, app2.GetQueuePath(), "app2 assigned to wrong queue")
+	// the recovery queue has no quota: the child template of root must not be applied
+	recoveryQueue := app2.GetQueue()
+	assert.Assert(t, recoveryQueue.GetMaxQueueSet() == nil, "recovery queue should not have a max resource")
+	assert.Assert(t, recoveryQueue.GetGuaranteedResource() == nil, "recovery queue should not have a guaranteed resource")
+	assert.Equal(t, uint64(0), recoveryQueue.GetMaxApps(), "recovery queue should not have max applications")
 
 	// add a third app, but with the recovery queue tagged
 	app3 := newApplicationTags(appID3, "default", common.RecoveryQueueFull, map[string]string{siCommon.AppTagCreateForce: "true"})

@@ -187,6 +187,14 @@ func NewRecoveryQueue(parent *Queue, appQueueMapping *AppQueueMapping) (*Queue, 
 		defer queue.Unlock()
 		queue.submitACL = security.ACL{}
 		queue.sortType = policies.FifoSortPolicy
+		// the recovery queue has no quota: remove what the child template of root set
+		queue.properties = make(map[string]string)
+		queue.maxResource = nil
+		queue.guaranteedResource = nil
+		queue.maxRunningApps = 0
+		queue.updateGuaranteedResourceMetrics()
+		queue.updateMaxResourceMetrics()
+		queue.updateMaxRunningAppsMetrics()
 	}
 	return queue, err
 }

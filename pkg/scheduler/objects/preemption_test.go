@@ -3850,6 +3850,7 @@ func TestTryPreemption_VictimQueueGuaranteedFloorViolation(t *testing.T) {
 		child1Guaranteed     map[string]string
 		child2Guaranteed     map[string]string
 		victimResources      []map[string]resources.Quantity
+		foreignVictims       []map[string]resources.Quantity
 		askResource          map[string]resources.Quantity
 		expectedCalcIndex    int
 		expectedCalcVictims  []string
@@ -4021,6 +4022,21 @@ func TestTryPreemption_VictimQueueGuaranteedFloorViolation(t *testing.T) {
 			expectedPreemptOk:    false,
 			expectedPreemptedKey: "",
 		},
+		{
+			name:                 "foreign victim in tail preserved without queue headroom check",
+			nodeResource:         map[string]resources.Quantity{"first": 5, "second": 5},
+			rootMax:              map[string]string{"first": "20", "second": "20"},
+			parentMax:            map[string]string{"first": "20", "second": "20"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     nil,
+			child2Guaranteed:     map[string]string{"first": "5"},
+			foreignVictims:       []map[string]resources.Quantity{{"first": 5}, {"second": 5}},
+			askResource:          map[string]resources.Quantity{"first": 5},
+			expectedCalcIndex:    0,
+			expectedCalcVictims:  []string{"foreign-1", "foreign-2"},
+			expectedPreemptOk:    true,
+			expectedPreemptedKey: "foreign-1",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -4055,6 +4071,14 @@ func TestTryPreemption_VictimQueueGuaranteedFloorViolation(t *testing.T) {
 				assert.Check(t, node1.TryAddAllocation(alloc), "node1 alloc failed")
 				assert.NilError(t, childQ1.TryIncAllocatedResource(res))
 				allocs = append(allocs, alloc)
+			}
+			for i, resMap := range tc.foreignVictims {
+				key := fmt.Sprintf("foreign-%d", i+1)
+				res := resources.NewResourceFromMap(resMap)
+				foreign := createForeignAllocation(key, nodeID1, res, int32(-i-1), true, false, false)
+				foreign.createTime = time.Now().Add(-time.Duration(i+1) * time.Hour)
+				assert.Check(t, node1.TryAddAllocation(foreign), "node1 foreign alloc failed")
+				allocs = append(allocs, foreign)
 			}
 
 			app2, preemptorAsk, err := creatApp2(childQ2, tc.askResource, "preemptor", appQueueMapping)

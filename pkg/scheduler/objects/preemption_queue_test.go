@@ -477,6 +477,9 @@ func TestCanPreemptAllocation(t *testing.T) {
 	qpsChild1WithPreempting := qpsChild1.Duplicate(make(map[string]*QueuePreemptionSnapshot))
 	qpsChild1WithPreempting.PreemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1})
 
+	qpsChild1ThirdFullyPreempting := qpsChild1.Duplicate(make(map[string]*QueuePreemptionSnapshot))
+	qpsChild1ThirdFullyPreempting.PreemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"third": 2})
+
 	qpsChild1NoAskGuarantee := qpsChild1.Duplicate(make(map[string]*QueuePreemptionSnapshot))
 	qpsChild1NoAskGuarantee.AskQueue = &QueuePreemptionSnapshot{QueuePath: childQ2.QueuePath}
 
@@ -575,6 +578,13 @@ func TestCanPreemptAllocation(t *testing.T) {
 			ask:      resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1}),
 			expected: false,
 		},
+		{
+			name:     "unguaranteed resource fully preempting blocks victim",
+			qps:      qpsChild1ThirdFullyPreempting,
+			victim:   resources.NewResourceFromMap(map[string]resources.Quantity{"third": 1}),
+			ask:      resources.NewResourceFromMap(map[string]resources.Quantity{"third": 1}),
+			expected: false,
+		},
 	}
 	for _, tc := range preemptTests {
 		t.Run("canPreemptAllocation/"+tc.name, func(t *testing.T) {
@@ -640,7 +650,7 @@ func TestCanPreemptVictimLookup(t *testing.T) {
 	}
 }
 
-func TestReducesNodeShortfall(t *testing.T) {
+func TestHelpsAskOnNode(t *testing.T) {
 	ask := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 4, "second": 2})
 	avail := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 2, "second": 2})
 
@@ -656,7 +666,7 @@ func TestReducesNodeShortfall(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expected, reducesNodeShortfall(tc.ask, avail, tc.victim))
+			assert.Equal(t, tc.expected, helpsAskOnNode(tc.ask, avail, tc.victim))
 		})
 	}
 }

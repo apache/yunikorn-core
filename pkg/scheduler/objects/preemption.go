@@ -283,8 +283,8 @@ func (p *Preemptor) calculateVictimsByNode(nodeAvailable *resources.Resource, po
 			}
 		}
 		victimResource := victim.GetAllocatedResource()
-		// check to see if the shortfall on the node has changed
-		if reducesNodeShortfall(askResource, nodeCurrentAvailable, victimResource) {
+		// check to see if the victim frees any resource still needed on the node
+		if helpsAskOnNode(askResource, nodeCurrentAvailable, victimResource) {
 			// shortfall was decreased, so we should keep this task on the main list and adjust usage
 			queueSnapshot.RemoveAllocation(victimResource)
 			nodeCurrentAvailable.AddTo(victimResource)
@@ -338,7 +338,7 @@ func (p *Preemptor) canPreemptVictim(allocationsByQueueSnap map[string]*QueuePre
 	return queueSnapshot, queueSnapshot.canPreemptAllocation(victim.GetAllocatedResource(), askResource)
 }
 
-func reducesNodeShortfall(ask, nodeAvailable, victim *resources.Resource) bool {
+func helpsAskOnNode(ask, nodeAvailable, victim *resources.Resource) bool {
 	for resType, askVal := range ask.Resources {
 		if askVal > resourceQuantity(nodeAvailable, resType) && resourceQuantity(victim, resType) > 0 {
 			return true
@@ -777,49 +777,39 @@ func (qps *QueuePreemptionSnapshot) canPreemptAllocation(victim, ask *resources.
 	if qps == nil {
 		return false
 	}
-	return qps.isWithinGuaranteedFloor(victim) && qps.isHelpfulForAsk(victim, ask)
-}
-
-func (qps *QueuePreemptionSnapshot) isWithinGuaranteedFloor(victim *resources.Resource) bool {
-	for q := qps; q != nil; q = q.Parent {
-		if q.GuaranteedResource.IsEmpty() || qps.isExemptAncestor(q) {
-			continue
-		}
-		for resType, victimVal := range victim.Resources {
-			guaranteed, ok := q.GuaranteedResource.Resources[resType]
-			if !ok {
-				continue
-			}
-			used := q.usedQuantity(resType)
-			// Skip dimensions already below guaranteed so an under-utilized resource type
-			// does not block reclaiming another over-guaranteed dimension needed by the ask.
-			if used < guaranteed {
-				continue
-			}
-			preemptable := used - guaranteed
-			if victimVal > preemptable {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func (qps *QueuePreemptionSnapshot) isHelpfulForAsk(victim, ask *resources.Resource) bool {
+	reclaimable := make(map[string]struct{}, len(ask.Resources))
 	for resType, askVal := range ask.Resources {
-		if askVal > 0 && resourceQuantity(victim, resType) > 0 && qps.isResourceReclaimable(resType) {
-			return true
+		if askVal > 0 && resourceQuantity(victim, resType) > 0 {
+			reclaimable[resType] = struct{}{}
 		}
 	}
-	return false
-}
 
-func (qps *QueuePreemptionSnapshot) isResourceReclaimable(resType string) bool {
 	for q := qps; q != nil; q = q.Parent {
 		if qps.isExemptAncestor(q) {
 			continue
 		}
-		if q.usedQuantity(resType) <= resourceQuantity(q.GuaranteedResource, resType) {
+		if !q.GuaranteedResource.IsEmpty() {
+			for resType, victimVal := range victim.Resources {
+				guaranteed, ok := q.GuaranteedResource.Resources[resType]
+				if !ok {
+					continue
+				}
+				used := q.usedQuantity(resType)
+				if used < guaranteed {
+					continue
+				}
+				preemptable := used - guaranteed
+				if victimVal > preemptable {
+					return false
+				}
+			}
+		}
+		for resType := range reclaimable {
+			if q.usedQuantity(resType) <= resourceQuantity(q.GuaranteedResource, resType) {
+				delete(reclaimable, resType)
+			}
+		}
+		if len(reclaimable) == 0 {
 			return false
 		}
 	}

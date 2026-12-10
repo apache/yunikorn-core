@@ -604,8 +604,7 @@ func (cc *ClusterContext) removePartition(partitionName string) {
 // addNode adds a new node to the cluster enforcing just one unlimited node in the cluster.
 // nil nodeInfo objects must be filtered out before calling this function
 func (cc *ClusterContext) addNode(nodeInfo *si.NodeInfo, schedulable bool) error {
-	sn := objects.NewNode(nodeInfo)
-	sn.SetSchedulable(schedulable)
+	sn := objects.NewNodeWithSchedulable(nodeInfo, schedulable)
 
 	partition := cc.GetPartition(sn.Partition)
 	if partition == nil {
@@ -631,6 +630,7 @@ func (cc *ClusterContext) addNode(nodeInfo *si.NodeInfo, schedulable bool) error
 
 	if !sn.IsSchedulable() {
 		metrics.GetSchedulerMetrics().IncDrainingNodes()
+		sn.SendNodeSchedulableChangedEvent()
 	}
 	log.Log(log.SchedContext).Info("successfully added node",
 		zap.String("nodeID", sn.NodeID),

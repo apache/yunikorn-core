@@ -700,11 +700,14 @@ func TestNodeUpdateAllocatedResource(t *testing.T) {
 	alloc := newAllocation(appID1, nodeID1, piece)
 	node.AddAllocation(alloc)
 	assert.Assert(t, resources.Equals(piece, node.GetAllocatedResource()), "node resources not set correctly")
+	listener := &testListener{}
+	node.AddListener(listener)
 
 	delta := resources.NewResourceFromMap(map[string]resources.Quantity{"first": -10, "second": 10})
 	diff := resources.Add(piece, delta)
 	node.UpdateAllocatedResource(delta)
 	assert.Assert(t, resources.Equals(diff, node.GetAllocatedResource()), "node resources not updated correctly")
+	assert.Equal(t, 1, listener.updateCount, "listener update expected")
 }
 
 func TestGetAllocation(t *testing.T) {

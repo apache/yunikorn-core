@@ -1061,6 +1061,13 @@ func TestAddAppForcedWithPlacement(t *testing.T) {
 				Parent:    true,
 				SubmitACL: "*",
 				Queues:    nil,
+				ChildTemplate: configs.ChildTemplate{
+					MaxApplications: 2,
+					Resources: configs.Resources{
+						Max:        map[string]string{"vcore": "1"},
+						Guaranteed: map[string]string{"vcore": "500m"},
+					},
+				},
 			},
 		},
 		PlacementRules: []configs.PlacementRule{
@@ -1082,6 +1089,12 @@ func TestAddAppForcedWithPlacement(t *testing.T) {
 	err = partition.AddApplication(app)
 	assert.NilError(t, err, "failed to add app to tagged queue")
 	assert.Equal(t, "root.test", app.GetQueuePath(), "app assigned to wrong queue")
+	// a dynamic leaf gets the child template of root
+	templateMax := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000})
+	templateGuaranteed := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 500})
+	assert.Assert(t, resources.Equals(templateMax, app.GetQueue().GetMaxQueueSet()), "dynamic queue should have the template max")
+	assert.Assert(t, resources.Equals(templateGuaranteed, app.GetQueue().GetGuaranteedResource()), "dynamic queue should have the template guaranteed")
+	assert.Equal(t, uint64(2), app.GetQueue().GetMaxApps(), "dynamic queue should have the template max applications")
 
 	// add a second app without a tag rule
 	app2 := newApplicationTags(appID2, "default", "root.untagged", map[string]string{})
@@ -1095,6 +1108,11 @@ func TestAddAppForcedWithPlacement(t *testing.T) {
 	err = partition.AddApplication(app2)
 	assert.NilError(t, err, "failed to add app2 to tagged queue")
 	assert.Equal(t, common.RecoveryQueueFull, app2.GetQueuePath(), "app2 assigned to wrong queue")
+	// the recovery queue has no quota: the child template of root must not be applied
+	recoveryQueue := app2.GetQueue()
+	assert.Assert(t, recoveryQueue.GetMaxQueueSet() == nil, "recovery queue should not have a max resource")
+	assert.Assert(t, recoveryQueue.GetGuaranteedResource() == nil, "recovery queue should not have a guaranteed resource")
+	assert.Equal(t, uint64(0), recoveryQueue.GetMaxApps(), "recovery queue should not have max applications")
 
 	// add a third app, but with the recovery queue tagged
 	app3 := newApplicationTags(appID3, "default", common.RecoveryQueueFull, map[string]string{siCommon.AppTagCreateForce: "true"})
@@ -6257,6 +6275,7 @@ func TestRemoveAllocationSchedulingFailedOnRM(t *testing.T) {
 	assert.Assert(t, released == nil, "SCHEDULING_FAILED_ON_RM should not echo released allocations to the shim")
 	assert.Assert(t, confirmed == nil, "SCHEDULING_FAILED_ON_RM should not return a confirmed allocation")
 	assert.Equal(t, 0, partition.GetTotalAllocationCount(), "allocation count should be 0 after rollback")
+	assert.Equal(t, 0, partition.getPhAllocationCount(), "rollback of a normal allocation should not change the placeholder count")
 	assert.Assert(t, node.GetAllocation(allocKey) == nil, "node should not have the allocation after rollback")
 	assert.Assert(t, resources.IsZero(partition.GetQueue(defQueue).GetAllocatedResource()), "queue allocated resource should be zero after rollback")
 	assert.Assert(t, resources.StrictlyGreaterThanZero(app.GetPendingResource()), "ask should be pending again after rollback")
@@ -6347,6 +6366,55 @@ func TestRemoveAllocationSchedulingFailedOnRMNodeNotFound(t *testing.T) {
 	assert.Equal(t, 0, partition.GetTotalAllocationCount(), "allocation count should be decremented even when node is missing")
 	assert.Assert(t, resources.IsZero(partition.GetQueue(defQueue).GetAllocatedResource()), "queue resource should be zero after rollback")
 	assert.Assert(t, resources.StrictlyGreaterThanZero(app.GetPendingResource()), "ask should be pending again after rollback")
+}
+
+// TestRemoveAllocationSchedulingFailedOnRMPlaceholder verifies that a placeholder rolled back after a bind
+// failure is no longer tracked as a placeholder by the app and the partition, and is counted once when it is
+// allocated again.
+func TestRemoveAllocationSchedulingFailedOnRMPlaceholder(t *testing.T) {
+	setupUGM()
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+
+	nodeRes := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10})
+	setupNode(t, nodeID1, partition, nodeRes)
+
+	phRes := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1})
+	app := newApplicationTG(appID1, "default", defQueue, resources.Multiply(phRes, 2))
+	err = partition.AddApplication(app)
+	assert.NilError(t, err, "add application failed")
+	err = app.AddAllocationAsk(newAllocationAskTG(phID, appID1, taskGroup, phRes, true))
+	assert.NilError(t, err, "failed to add placeholder ask ph-1 to app")
+	err = app.AddAllocationAsk(newAllocationAskTG(phID2, appID1, taskGroup, phRes, true))
+	assert.NilError(t, err, "failed to add placeholder ask ph-2 to app")
+
+	result := partition.tryAllocate()
+	assert.Assert(t, result != nil && result.Request != nil, "placeholder should have been allocated")
+	assert.Equal(t, 1, partition.getPhAllocationCount(), "placeholder allocation should be registered")
+
+	released, confirmed := partition.removeAllocation(&si.AllocationRelease{
+		PartitionName:   "test",
+		ApplicationID:   appID1,
+		AllocationKey:   result.Request.GetAllocationKey(),
+		TerminationType: si.TerminationType_SCHEDULING_FAILED_ON_RM,
+	})
+	assert.Assert(t, released == nil, "SCHEDULING_FAILED_ON_RM should not echo released allocations to the shim")
+	assert.Assert(t, confirmed == nil, "SCHEDULING_FAILED_ON_RM should not return a confirmed allocation")
+	assert.Equal(t, 0, partition.GetTotalAllocationCount(), "allocation count should be 0 after rollback")
+	assert.Equal(t, 0, partition.getPhAllocationCount(), "placeholder count should be 0 after rollback")
+	assert.Assert(t, resources.IsZero(app.GetPlaceholderResource()), "app placeholder resource should be zero after rollback, got %v", app.GetPlaceholderResource())
+	assert.Assert(t, resources.IsZero(app.GetAllocatedResource()), "app allocated resource should be zero after rollback, got %v", app.GetAllocatedResource())
+
+	result = partition.tryAllocate()
+	assert.Assert(t, result != nil && result.Request != nil, "rolled back placeholder should have been allocated again")
+	assert.Assert(t, app.IsAccepted(), "app should wait for the second placeholder, got state %s", app.CurrentState())
+	result = partition.tryAllocate()
+	assert.Assert(t, result != nil && result.Request != nil, "second placeholder should have been allocated")
+	assert.Assert(t, app.IsRunning(), "app should be running once all placeholders are allocated, got state %s", app.CurrentState())
+	assert.Equal(t, 2, partition.getPhAllocationCount(), "both placeholder allocations should be registered once")
+	assert.Assert(t, resources.Equals(app.GetPlaceholderResource(), resources.Multiply(phRes, 2)), "app placeholder resource should count both placeholders once, got %v", app.GetPlaceholderResource())
+	assert.Assert(t, resources.IsZero(app.GetAllocatedResource()), "app allocated resource should be zero, got %v", app.GetAllocatedResource())
 }
 
 func TestRemoveAppWithReservations(t *testing.T) {

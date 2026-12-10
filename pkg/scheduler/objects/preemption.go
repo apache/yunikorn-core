@@ -20,7 +20,6 @@ package objects
 
 import (
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -880,6 +879,18 @@ func (qps *QueuePreemptionSnapshot) GetPreemptableResource() *resources.Resource
 	return resources.ComponentWiseMinOnlyExisting(preemptableResource, parentPreemptableResource)
 }
 
+func (qps *QueuePreemptionSnapshot) isAncestorOf(other *QueuePreemptionSnapshot) bool {
+	if qps == nil || other == nil {
+		return false
+	}
+	for cur := other.Parent; cur != nil; cur = cur.Parent {
+		if cur.QueuePath == qps.QueuePath {
+			return true
+		}
+	}
+	return false
+}
+
 func (qps *QueuePreemptionSnapshot) GetRemainingGuaranteedResource() *resources.Resource {
 	if qps == nil {
 		return nil
@@ -910,7 +921,7 @@ func (qps *QueuePreemptionSnapshot) GetRemainingGuaranteedResource() *resources.
 		askQueueUsed := qps.AskQueue.AllocatedResource.Clone()
 		askQueueUsed = resources.SubOnlyExisting(askQueueUsed, qps.AskQueue.PreemptingResource)
 		askQueueRemainingGuaranteed = resources.SubOnlyExisting(askQueueRemainingGuaranteed, askQueueUsed)
-		if !remainingGuaranteed.IsEmpty() && strings.HasPrefix(qps.AskQueue.QueuePath, qps.QueuePath) && !askQueueRemainingGuaranteed.IsEmpty() {
+		if !remainingGuaranteed.IsEmpty() && qps.isAncestorOf(qps.AskQueue) && !askQueueRemainingGuaranteed.IsEmpty() {
 			return nil
 		}
 	}

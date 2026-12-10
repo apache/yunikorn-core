@@ -886,3 +886,46 @@ func TestQuotaChangeTryPreemption_MultipleApplications(t *testing.T) {
 		})
 	}
 }
+
+func TestQuotaChangeTryPreemption_EmptyPreemptableResource(t *testing.T) {
+	parentConfig := configs.QueueConfig{
+		Name:   "parent",
+		Parent: true,
+		Resources: configs.Resources{
+			Max: map[string]string{"first": "100"},
+		},
+	}
+	parent, err := NewConfiguredQueue(parentConfig, nil, false, nil)
+	assert.NilError(t, err)
+
+	leafConfig := configs.QueueConfig{
+		Name: "leaf",
+		Resources: configs.Resources{
+			Max:        map[string]string{"first": "100"},
+			Guaranteed: map[string]string{"first": "50"},
+		},
+	}
+	leaf, err := NewConfiguredQueue(leafConfig, parent, false, nil)
+	assert.NilError(t, err)
+
+	parent.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 150})
+	parent.preemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 60})
+	leaf.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 150})
+	leaf.preemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 60})
+
+	testCases := []struct {
+		name  string
+		queue *Queue
+	}{
+		{name: "parent queue with in-flight preempting covering excess", queue: parent},
+		{name: "leaf queue with in-flight preempting covering excess", queue: leaf},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			preemptor := NewQuotaPreemptor(tc.queue)
+			preemptor.tryPreemption()
+			assert.Assert(t, preemptor.preemptableResource.IsEmpty())
+			assert.Equal(t, 0, len(preemptor.results.preemptedVictims))
+		})
+	}
+}

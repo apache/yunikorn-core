@@ -458,7 +458,8 @@ func (sq *Queue) setPreemptionTime(oldMaxResource *resources.Resource, oldDelay 
 	}
 
 	// usage is below max, so not required to set anything. clear the start time if it was set earlier.
-	if sq.maxResource.StrictlyGreaterThanOrEqualsOnlyExisting(sq.allocatedResource) {
+	// empty usage is checked first: the comparison fails for it when max has a zero type.
+	if resources.IsZero(sq.allocatedResource) || sq.maxResource.StrictlyGreaterThanOrEqualsOnlyExisting(sq.allocatedResource) {
 		sq.quotaPreemptionStartTime = time.Time{}
 		log.Log(log.SchedQueue).Info("usage is below max resource, removed quota preemption start time",
 			zap.String("queue", sq.QueuePath))

@@ -146,7 +146,7 @@ func (sn *Node) GetInstanceType() string {
 func (sn *Node) GetReservationKeys() []string {
 	sn.RLock()
 	defer sn.RUnlock()
-	keys := make([]string, 0)
+	keys := make([]string, 0, len(sn.reservations))
 	for key := range sn.reservations {
 		keys = append(keys, key)
 	}

@@ -3311,6 +3311,31 @@ func TestUpdateRootQueue(t *testing.T) {
 	assert.Assert(t, partition.totalPartitionResource.IsEmpty(), "partition resource not set as expected")
 }
 
+func TestUpdateRootQueueQuotaPreemption(t *testing.T) {
+	conf := configs.PartitionConfig{
+		Name: "test",
+		Queues: []configs.QueueConfig{
+			{
+				Name:       "root",
+				Parent:     true,
+				SubmitACL:  "*",
+				Properties: map[string]string{configs.QuotaPreemptionDelay: "10s"},
+			},
+		},
+	}
+	partition, err := newPartitionContext(conf, rmID, nil, false)
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+	res := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10})
+	err = partition.AddNode(newNodeMaxResource("node-1", res))
+	assert.NilError(t, err, "test node add failed unexpected")
+	partition.root.IncAllocatedResource(resources.Multiply(res, 2), false)
+
+	err = partition.updatePartitionDetails(conf)
+	assert.NilError(t, err, "partition update failed")
+	assert.Equal(t, partition.root.GetPartitionQueueDAOInfo(false).QuotaPreemptionStartTime, int64(0), "config reload must not start quota preemption on the root")
+}
+
 // transition an application to completed state and wait for it to be processed into the completedApplications map
 func completeApplicationAndWait(app *objects.Application, pc *PartitionContext) error {
 	currentCount := len(pc.GetCompletedApplications())

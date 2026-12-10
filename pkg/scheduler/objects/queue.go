@@ -490,7 +490,7 @@ func (sq *Queue) setPreemptionTime(oldMaxResource *resources.Resource, oldDelay 
 		return
 	}
 	// quota has been lowered, need to set the start time.
-	if resources.StrictlyGreaterThan(oldMaxResource, sq.maxResource) {
+	if isQuotaLowered(oldMaxResource, sq.maxResource) {
 		if !sq.quotaPreemptionStartTime.IsZero() {
 			// multiple consecutive lowering of quotas detected: check for delay change
 			if oldDelay != sq.quotaPreemptionDelay {
@@ -520,21 +520,32 @@ func (sq *Queue) setPreemptionTime(oldMaxResource *resources.Resource, oldDelay 
 	// Irrespective of whether quota increased from already lowered value or the original value (which is not yet enforced either ways),
 	// decision would be taken later based on the usage then during the scheduling cycle
 	// Adjust the delay only here if it has been changed
-	if resources.StrictlyGreaterThan(sq.maxResource, oldMaxResource) {
-		if !sq.quotaPreemptionStartTime.IsZero() {
-			if oldDelay != sq.quotaPreemptionDelay {
-				sq.quotaPreemptionStartTime = sq.quotaPreemptionStartTime.Add(sq.quotaPreemptionDelay - oldDelay)
-				log.Log(log.SchedQueue).Info("consecutive change of quota with delay change",
-					zap.String("queue", sq.QueuePath),
-					zap.Time("quotaPreemptionStartTime", sq.quotaPreemptionStartTime),
-					zap.Duration("delta", sq.quotaPreemptionDelay-oldDelay))
-				return
-			}
-			log.Log(log.SchedQueue).Info("consecutive change of quota: preemption time already set from earlier quota change",
+	if !sq.quotaPreemptionStartTime.IsZero() {
+		if oldDelay != sq.quotaPreemptionDelay {
+			sq.quotaPreemptionStartTime = sq.quotaPreemptionStartTime.Add(sq.quotaPreemptionDelay - oldDelay)
+			log.Log(log.SchedQueue).Info("consecutive change of quota with delay change",
 				zap.String("queue", sq.QueuePath),
-				zap.Time("quotaPreemptionStartTime", sq.quotaPreemptionStartTime))
+				zap.Time("quotaPreemptionStartTime", sq.quotaPreemptionStartTime),
+				zap.Duration("delta", sq.quotaPreemptionDelay-oldDelay))
+			return
+		}
+		log.Log(log.SchedQueue).Info("consecutive change of quota: preemption time already set from earlier quota change",
+			zap.String("queue", sq.QueuePath),
+			zap.Time("quotaPreemptionStartTime", sq.quotaPreemptionStartTime))
+	}
+}
+
+// isQuotaLowered returns true if any type in newMax had no limit or a higher limit in oldMax.
+func isQuotaLowered(oldMax, newMax *resources.Resource) bool {
+	if oldMax == nil {
+		return true
+	}
+	for k, v := range newMax.Resources {
+		if ov, ok := oldMax.Resources[k]; !ok || v < ov {
+			return true
 		}
 	}
+	return false
 }
 
 // ResetPreemptionTime reset the quota preemption variables

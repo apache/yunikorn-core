@@ -203,11 +203,12 @@ func (pc *PartitionContext) updatePartitionDetails(conf configs.PartitionConfig)
 	queueConf := conf.Queues[0]
 	root := pc.root
 	// update the root queue
-	if _, err = root.ApplyConf(queueConf); err != nil {
+	var oldMax *resources.Resource
+	if oldMax, err = root.ApplyConf(queueConf); err != nil {
 		return err
 	}
 	root.UpdateDynamicChildTemplates()
-	root.UpdateQueueProperties(nil)
+	root.UpdateQueueProperties(oldMax)
 	// update the rest of the queues recursively
 	if err = pc.updateQueues(queueConf.Queues, root); err != nil {
 		return err

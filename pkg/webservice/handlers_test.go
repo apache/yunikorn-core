@@ -1970,10 +1970,27 @@ func TestGetApplicationHandler(t *testing.T) {
 	err = json.Unmarshal(resp6.outputBytes, &appDao)
 	assert.NilError(t, err, unmarshalError)
 	assert.Equal(t, "app-1", appDao.ApplicationID)
-	assert.Equal(t, app.StartTime().UnixMilli(), appDao.StartTime)
 	assert.Assert(t, appSummary.ResourceUsage.EqualsDAO(appDao.ResourceHistory.ResourceUsage))
 	assert.Assert(t, appSummary.PreemptedResource.EqualsDAO(appDao.ResourceHistory.PreemptedResource))
 	assert.Assert(t, appSummary.PlaceholderResource.EqualsDAO(appDao.ResourceHistory.PlaceholderResource))
+
+	// the application has not started running: no start time in the response
+	assert.Equal(t, app.CurrentState(), objects.Accepted.String())
+	assert.Assert(t, app.StartTime().IsZero(), "start time should not be set before the application runs")
+	assert.Equal(t, int64(0), appDao.StartTime)
+	assert.Assert(t, !strings.Contains(string(resp6.outputBytes), "startTime"), "start time should be left out: %s", resp6.outputBytes)
+
+	// the application runs: the start time is reported
+	err = app.HandleApplicationEvent(objects.RunApplication)
+	assert.NilError(t, err, "application should have moved to running")
+	assert.Equal(t, app.CurrentState(), objects.Running.String())
+	resp6 = &MockResponseWriter{}
+	getApplication(resp6, req6)
+	appDao = nil
+	err = json.Unmarshal(resp6.outputBytes, &appDao)
+	assert.NilError(t, err, unmarshalError)
+	assert.Assert(t, !app.StartTime().IsZero(), "start time should be set when the application runs")
+	assert.Equal(t, app.StartTime().UnixMilli(), appDao.StartTime)
 }
 
 func TestGetApplicationPlaceholderUsedResource(t *testing.T) {

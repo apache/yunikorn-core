@@ -821,12 +821,7 @@ func (qps *QueuePreemptionSnapshot) isExemptAncestor(ancestor *QueuePreemptionSn
 	if qps.AskQueue == nil || qps.AskQueue.GuaranteedResource.IsEmpty() {
 		return false
 	}
-	for curr := qps.AskQueue.Parent; curr != nil; curr = curr.Parent {
-		if curr.QueuePath == ancestor.QueuePath {
-			return true
-		}
-	}
-	return false
+	return ancestor.isAncestorOf(qps.AskQueue)
 }
 
 func (qps *QueuePreemptionSnapshot) usedQuantity(resType string) resources.Quantity {

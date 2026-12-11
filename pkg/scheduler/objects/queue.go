@@ -399,11 +399,7 @@ func (sq *Queue) applyConf(conf configs.QueueConfig, silence bool) (*resources.R
 		}
 	}
 	prevLeaf := sq.isLeaf
-	sq.isLeaf = !conf.Parent
-	// Make sure the parent flag is set correctly: config might expect auto parent type creation
-	if len(conf.Queues) > 0 {
-		sq.isLeaf = false
-	}
+	sq.isLeaf = !conf.IsParent()
 
 	if prevLeaf != sq.isLeaf && sq.queueEvents != nil {
 		sq.queueEvents.SendTypeChangedEvent(sq.QueuePath, sq.isLeaf)

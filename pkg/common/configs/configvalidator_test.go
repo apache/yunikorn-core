@@ -321,6 +321,30 @@ func TestCheckQueueHierarchyForPlacement(t *testing.T) {
 	result, queueName = checkQueueHierarchyForPlacement(parts, false, true, queues, nil)
 	assert.Equal(t, placementOK, result)
 	assert.Equal(t, "", queueName)
+
+	// case #11 - queue names are case-insensitive, referring to an existing leaf with create = false
+	queues[0].Queues[2].Name = "Default"
+	parts = strings.Split("root.default", DOT)
+	result, queueName = checkQueueHierarchyForPlacement(parts, false, false, queues, nil)
+	assert.Equal(t, placementOK, result)
+	assert.Equal(t, "", queueName)
+
+	// case #12 - queue names are case-insensitive, referring to an existing parent with create = true
+	queues[0].Queues[0].Name = "Users"
+	parts = strings.Split("root.users", DOT)
+	result, queueName = checkQueueHierarchyForPlacement(parts, true, false, queues, nil)
+	assert.Equal(t, errQueueNotLeaf, result)
+	assert.Equal(t, "", queueName)
+
+	// case #13 - queue with child queues is a parent without the parent flag set
+	queues[0].Queues[1].Parent = false
+	parts = strings.Split("root.devs", DOT)
+	result, queueName = checkQueueHierarchyForPlacement(parts, false, true, queues, nil)
+	assert.Equal(t, placementOK, result)
+	assert.Equal(t, "", queueName)
+	result, queueName = checkQueueHierarchyForPlacement(parts, false, false, queues, nil)
+	assert.Equal(t, errQueueNotLeaf, result)
+	assert.Equal(t, "", queueName)
 }
 
 //nolint:funlen

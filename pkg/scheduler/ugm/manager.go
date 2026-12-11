@@ -100,7 +100,7 @@ func (m *Manager) IncreaseTrackedResource(queuePath, applicationID string, usage
 	// since we check headroom before an increase this should never result in a call...
 	// some tests might not go through a scheduling cycle so leave this
 	if !userTracker.hasGroupForApp(applicationID) {
-		m.ensureGroupTrackerForApp(queuePath, applicationID, user)
+		m.ensureGroupTrackerForApp(queuePath, applicationID, user, userTracker)
 	}
 	userTracker.increaseTrackedResource(queuePath, applicationID, usage, wildCardLimits)
 	appGroup := userTracker.getGroupForApp(applicationID)
@@ -231,9 +231,9 @@ func (m *Manager) GetGroupTracker(group string) *GroupTracker {
 }
 
 // ensureGroupTrackerForApp creates a group tracker to user and application link.
-// The userTracker MUST have been created and the application SHOULD not be tracked yet for the user.
-func (m *Manager) ensureGroupTrackerForApp(queuePath, applicationID string, user security.UserGroup) {
-	userTracker := m.GetUserTracker(user.User)
+// The caller's userTracker is used as is: re-reading it from the manager can return nil after a
+// concurrent removal. The application SHOULD not be tracked yet for the user.
+func (m *Manager) ensureGroupTrackerForApp(queuePath, applicationID string, user security.UserGroup, userTracker *UserTracker) {
 	// sanity check: caller should not have called this function if the application is already tracked
 	if userTracker.hasGroupForApp(applicationID) {
 		return
@@ -665,7 +665,7 @@ func (m *Manager) Headroom(queuePath, applicationID string, user security.UserGr
 	userHeadroom := userTracker.headroom(hierarchy, wildCardLimits)
 	// make sure the user has a groupTracker for this application, if not yet there add it
 	if !userTracker.hasGroupForApp(applicationID) {
-		m.ensureGroupTrackerForApp(queuePath, applicationID, user)
+		m.ensureGroupTrackerForApp(queuePath, applicationID, user, userTracker)
 	}
 	// check if this application now has group tracking, if not we're done
 	appGroup := userTracker.getGroupForApp(applicationID)
@@ -689,7 +689,7 @@ func (m *Manager) CanRunApp(queuePath, applicationID string, user security.UserG
 	userCanRunApp := userTracker.canRunApp(hierarchy, applicationID, wildCardLimits)
 	// make sure the user has a groupTracker for this application, if not yet there add it
 	if !userTracker.hasGroupForApp(applicationID) {
-		m.ensureGroupTrackerForApp(queuePath, applicationID, user)
+		m.ensureGroupTrackerForApp(queuePath, applicationID, user, userTracker)
 	}
 	// check if this application now has group tracking, if not we're done
 	appGroup := userTracker.getGroupForApp(applicationID)

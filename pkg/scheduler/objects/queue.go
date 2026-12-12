@@ -1936,29 +1936,18 @@ func (sq *Queue) getOutStandingRequestsInternal(parentHeadroom *resources.Resour
 // This only gets called if there is a pending request on this queue or its children.
 // This is a depth first algorithm: descend into the depth of the queue tree first. Child queues are sorted based on
 // the configured queue sortPolicy. Queues without pending resources are skipped.
-// Applications are currently NOT sorted and are iterated over in a random order.
+// Applications with a reservation are tried in the application sort order of the queue.
 // Lock free call this all locks are taken when needed in called functions
 func (sq *Queue) TryReservedAllocate(iterator func() NodeIterator) *AllocationResult {
 	if sq.IsLeafQueue() {
 		// skip if it has no reservations
-		reservedCopy := sq.GetReservedApps()
-		if len(reservedCopy) != 0 {
+		reservedApps := sq.sortedReservedApps()
+		if len(reservedApps) != 0 {
 			// get the headroom
 			headRoom := sq.getHeadRoom()
 			// process the apps
-			for appID, numRes := range reservedCopy {
-				if numRes > 1 {
-					log.Log(log.SchedQueue).Debug("multiple reservations found for application trying to allocate one",
-						zap.String("appID", appID),
-						zap.Int("reservations", numRes))
-				}
-				app := sq.GetApplication(appID)
-				if app == nil {
-					log.Log(log.SchedQueue).Debug("reservation(s) found but application did not exist in queue",
-						zap.String("queueName", sq.QueuePath),
-						zap.String("appID", appID))
-					return nil
-				}
+			for _, app := range reservedApps {
+				appID := app.ApplicationID
 				if app.IsAccepted() && (!sq.canRunApp(appID) || !ugm.GetUserManager().CanRunApp(sq.QueuePath, appID, app.user)) {
 					continue
 				}
@@ -1973,7 +1962,7 @@ func (sq *Queue) TryReservedAllocate(iterator func() NodeIterator) *AllocationRe
 					// if the app is still in Accepted state we're allocating placeholders.
 					// we want to count these apps as running
 					if app.IsAccepted() {
-						sq.setAllocatingAccepted(app.ApplicationID)
+						sq.setAllocatingAccepted(appID)
 					}
 					return result
 				}
@@ -1989,6 +1978,23 @@ func (sq *Queue) TryReservedAllocate(iterator func() NodeIterator) *AllocationRe
 		}
 	}
 	return nil
+}
+
+// sortedReservedApps returns the applications with a reservation in the application sort order.
+// The sort runs after the queue lock is released: sorting locks each application.
+func (sq *Queue) sortedReservedApps() []*Application {
+	sq.RLock()
+	apps := make([]*Application, 0, len(sq.reservedApps))
+	for appID := range sq.reservedApps {
+		if app := sq.applications[appID]; app != nil {
+			apps = append(apps, app)
+		}
+	}
+	sq.RUnlock()
+	if len(apps) < 2 {
+		return apps
+	}
+	return sortFilteredApplications(apps, sq.getSortType(), sq.IsPrioritySortEnabled(), sq.GetGuaranteedResource())
 }
 
 // GetReservedApps returns a shallow copy of the reserved app list

@@ -6514,3 +6514,357 @@ func TestPartitionStates(t *testing.T) {
 		t.Errorf("partition is not marked running: %v", err)
 	}
 }
+
+type resOrderConfig struct {
+	props  map[string]string
+	limits []configs.Limit
+	max    map[string]string
+}
+
+type resOrderApp struct {
+	id      string
+	prio    int32
+	created int64
+	usage   int
+}
+
+func resOrderVcore(n int) *resources.Resource {
+	return resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": resources.Quantity(n)})
+}
+
+func resOrderAsk(key, appID string, vcore int, prio int32, created int64, tags map[string]string) *objects.Allocation {
+	if tags == nil {
+		tags = map[string]string{}
+	}
+	if created != 0 {
+		tags[siCommon.CreationTime] = strconv.FormatInt(created, 10)
+	}
+	return newAllocationAskAll(key, appID, "", resOrderVcore(vcore), prio, false, tags)
+}
+
+// One leaf queue and nodes of 10 vcore, each holding a filler pod of 6, so an ask of 5 fits no node.
+func newResOrderPartition(t *testing.T, nodes int, cfg resOrderConfig) *PartitionContext {
+	t.Helper()
+	setupUGM()
+	partition, err := newPartitionContext(configs.PartitionConfig{
+		Name: "test",
+		Queues: []configs.QueueConfig{{
+			Name:      "root",
+			Parent:    true,
+			SubmitACL: "*",
+			Queues: []configs.QueueConfig{
+				{Name: "default", Properties: cfg.props, Limits: cfg.limits, Resources: configs.Resources{Max: cfg.max}},
+				{Name: "filler"},
+			},
+		}},
+	}, rmID, nil, false)
+	assert.NilError(t, err)
+	t.Cleanup(partition.userGroupCache.Stop)
+	filler := newApplication("filler", "test", "root.filler")
+	assert.NilError(t, partition.AddApplication(filler))
+	for i := 1; i <= nodes; i++ {
+		assert.NilError(t, partition.AddNode(newNodeMaxResource(fmt.Sprintf("node-%d", i), resOrderVcore(10))))
+		assert.NilError(t, filler.AddAllocationAsk(resOrderAsk(fmt.Sprintf("filler-%d", i), "filler", 6, 1, 0, nil)))
+		assert.Assert(t, partition.tryAllocate() != nil, "filler %d not placed", i)
+	}
+	return partition
+}
+
+func resOrderReleaseFiller(t *testing.T, partition *PartitionContext, node int) {
+	t.Helper()
+	released, _ := partition.removeAllocation(&si.AllocationRelease{
+		PartitionName:   "test",
+		ApplicationID:   "filler",
+		AllocationKey:   fmt.Sprintf("filler-%d", node),
+		TerminationType: si.TerminationType_STOPPED_BY_RM,
+	})
+	assert.Equal(t, 1, len(released), "filler %d not released", node)
+}
+
+func resOrderAddNode(t *testing.T, partition *PartitionContext, name string) {
+	t.Helper()
+	assert.NilError(t, partition.AddNode(newNodeMaxResource(name, resOrderVcore(5))))
+}
+
+func resOrderUnreservedNode(t *testing.T, partition *PartitionContext, nodes int) int {
+	t.Helper()
+	for i := 1; i <= nodes; i++ {
+		if !partition.GetNode(fmt.Sprintf("node-%d", i)).IsReserved() {
+			return i
+		}
+	}
+	t.Fatal("every node is reserved")
+	return 0
+}
+
+// resOrderArrive adds one application per cycle with one 5 vcore ask, and checks that the cycle reserves it.
+func resOrderArrive(t *testing.T, partition *PartitionContext, apps []resOrderApp) {
+	t.Helper()
+	for _, a := range apps {
+		app := newApplication(a.id, "test", "root.default")
+		assert.NilError(t, partition.AddApplication(app))
+		assert.NilError(t, app.AddAllocationAsk(resOrderAsk(a.id+"-ask", a.id, 5, a.prio, a.created, nil)))
+		time.Sleep(time.Millisecond)
+		assert.Assert(t, tryScheduleCycle(partition) == nil, "no node has room, the cycle must only reserve")
+		assert.Equal(t, 1, len(app.GetReservations()), "ask of %s must be reserved by the cycle", a.id)
+	}
+	assert.Equal(t, len(apps), partition.getReservationCount())
+}
+
+// resOrderReserve fixes the reservation order: application i reserves node i, after its usage is placed.
+func resOrderReserve(t *testing.T, partition *PartitionContext, apps []resOrderApp) {
+	t.Helper()
+	for i, a := range apps {
+		app := newApplication(a.id, "test", "root.default")
+		assert.NilError(t, partition.AddApplication(app))
+		if a.usage > 0 {
+			assert.NilError(t, app.AddAllocationAsk(resOrderAsk(a.id+"-run", a.id, a.usage, a.prio, a.created, nil)))
+			assert.Assert(t, partition.tryAllocate() != nil, "usage of %s not placed", a.id)
+		}
+		ask := resOrderAsk(a.id+"-ask", a.id, 5, a.prio, a.created, nil)
+		assert.NilError(t, app.AddAllocationAsk(ask))
+		partition.reserve(app, partition.GetNode(fmt.Sprintf("node-%d", i+1)), ask)
+		assert.Equal(t, 1, len(app.GetReservations()), "reservation missing for %s", a.id)
+	}
+	assert.Equal(t, len(apps), partition.getReservationCount())
+}
+
+func resOrderRisingPriority() []resOrderApp {
+	return []resOrderApp{{id: "app-a", prio: 1}, {id: "app-z", prio: 5}, {id: "app-m", prio: 10}}
+}
+
+func TestTryReservedAllocateQueueOrder(t *testing.T) {
+	tests := []struct {
+		name string
+		free func(t *testing.T, partition *PartitionContext, free int)
+	}{
+		{name: "node joins", free: func(t *testing.T, partition *PartitionContext, _ int) {
+			resOrderAddNode(t, partition, "node-new-0")
+		}},
+		{name: "pod finishes", free: func(t *testing.T, partition *PartitionContext, free int) {
+			resOrderReleaseFiller(t, partition, free)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objects.SetReservationDelay(10 * time.Nanosecond)
+			defer objects.SetReservationDelay(2 * time.Second)
+			partition := newResOrderPartition(t, 4, resOrderConfig{})
+			resOrderArrive(t, partition, resOrderRisingPriority())
+			free := resOrderUnreservedNode(t, partition, 4)
+			assert.Assert(t, tryScheduleCycle(partition) == nil, "nothing fits yet")
+
+			var winners []string
+			for i := range 3 {
+				if i == 0 {
+					tt.free(t, partition, free)
+				} else {
+					resOrderAddNode(t, partition, fmt.Sprintf("node-new-%d", i))
+				}
+				result := tryScheduleCycle(partition)
+				assert.Assert(t, result != nil, "one ask must be placed")
+				assert.Equal(t, objects.AllocatedReserved, result.ResultType)
+				winners = append(winners, result.Request.GetApplicationID())
+			}
+			assert.DeepEqual(t, []string{"app-m", "app-z", "app-a"}, winners)
+		})
+	}
+}
+
+func TestTryReservedAllocateQueueSortPolicies(t *testing.T) {
+	now := time.Now().Unix() - 100
+	tests := []struct {
+		name     string
+		props    map[string]string
+		apps     []resOrderApp
+		expected []string
+	}{
+		{
+			name:     "priority",
+			apps:     []resOrderApp{{id: "app-a", prio: 1, created: now - 20}, {id: "app-z", prio: 5, created: now - 10}, {id: "app-m", prio: 10, created: now}},
+			expected: []string{"app-m", "app-z", "app-a"},
+		},
+		{
+			name:     "fifo",
+			apps:     []resOrderApp{{id: "app-a", prio: 1, created: now}, {id: "app-z", prio: 1, created: now - 10}, {id: "app-m", prio: 1, created: now - 20}},
+			expected: []string{"app-m", "app-z", "app-a"},
+		},
+		{
+			// the expected order is the ID order here, no other rule decides
+			name:     "tie",
+			apps:     []resOrderApp{{id: "app-z", prio: 1, created: now}, {id: "app-m", prio: 1, created: now}, {id: "app-a", prio: 1, created: now}},
+			expected: []string{"app-a", "app-m", "app-z"},
+		},
+		{
+			name:     "fair",
+			props:    map[string]string{configs.ApplicationSortPolicy: "fair"},
+			apps:     []resOrderApp{{id: "app-a", prio: 1, created: now - 20, usage: 3}, {id: "app-z", prio: 1, created: now - 10, usage: 2}, {id: "app-m", prio: 1, created: now, usage: 1}},
+			expected: []string{"app-m", "app-z", "app-a"},
+		},
+		{
+			name:     "priority disabled",
+			props:    map[string]string{configs.ApplicationSortPriority: "disabled"},
+			apps:     []resOrderApp{{id: "app-a", prio: 10, created: now}, {id: "app-z", prio: 5, created: now - 10}, {id: "app-m", prio: 1, created: now - 20}},
+			expected: []string{"app-m", "app-z", "app-a"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			partition := newResOrderPartition(t, 3, resOrderConfig{props: tt.props})
+			resOrderReserve(t, partition, tt.apps)
+			var winners []string
+			for i := range tt.apps {
+				assert.Assert(t, partition.tryReservedAllocate() == nil, "nothing fits before the node joins")
+				resOrderAddNode(t, partition, fmt.Sprintf("node-new-%d", i))
+				result := partition.tryReservedAllocate()
+				assert.Assert(t, result != nil, "reserved pass must place one ask on the new node")
+				assert.Equal(t, objects.AllocatedReserved, result.ResultType)
+				winners = append(winners, result.Request.GetApplicationID())
+			}
+			assert.DeepEqual(t, tt.expected, winners)
+		})
+	}
+}
+
+func TestTryReservedAllocateMaxAppsSlot(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  resOrderConfig
+		free func(t *testing.T, partition *PartitionContext)
+	}{
+		{
+			name: "user max applications",
+			cfg:  resOrderConfig{limits: []configs.Limit{{Limit: "one app", Users: []string{"testuser"}, MaxApplications: 1}}},
+			free: func(t *testing.T, partition *PartitionContext) { resOrderAddNode(t, partition, "node-new-0") },
+		},
+		{
+			name: "queue quota",
+			cfg:  resOrderConfig{max: map[string]string{"vcore": "5m"}},
+			free: func(t *testing.T, partition *PartitionContext) {
+				for i := 1; i <= 4; i++ {
+					if partition.GetNode(fmt.Sprintf("node-%d", i)).IsReserved() {
+						resOrderReleaseFiller(t, partition, i)
+					}
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objects.SetReservationDelay(10 * time.Nanosecond)
+			defer objects.SetReservationDelay(2 * time.Second)
+			partition := newResOrderPartition(t, 4, tt.cfg)
+			resOrderArrive(t, partition, resOrderRisingPriority())
+			for _, id := range []string{"app-a", "app-z", "app-m"} {
+				assert.Equal(t, objects.Accepted.String(), partition.GetApplication(id).CurrentState())
+			}
+
+			tt.free(t, partition)
+			result := tryScheduleCycle(partition)
+			assert.Assert(t, result != nil, "one ask must be placed")
+			assert.Equal(t, "app-m", result.Request.GetApplicationID())
+
+			resOrderAddNode(t, partition, "node-new-1")
+			assert.Assert(t, tryScheduleCycle(partition) == nil, "the slot or the quota is used")
+		})
+	}
+}
+
+func TestTryReservedAllocateMissingApp(t *testing.T) {
+	partition := newResOrderPartition(t, 1, resOrderConfig{})
+	partition.GetQueue("root.default").Reserve("ghost")
+	resOrderReserve(t, partition, []resOrderApp{{id: "app-1", prio: 1}})
+	resOrderAddNode(t, partition, "node-new-0")
+	result := partition.tryReservedAllocate()
+	assert.Assert(t, result != nil, "the reservation of the real application must be allocated")
+	assert.Equal(t, "app-1", result.Request.GetApplicationID())
+}
+
+// resOrderAsks adds asks of one application, one per cycle, and checks that the cycle reserves each.
+func resOrderAsks(t *testing.T, partition *PartitionContext, app *objects.Application, asks []*objects.Allocation) {
+	t.Helper()
+	for i, ask := range asks {
+		assert.NilError(t, app.AddAllocationAsk(ask))
+		time.Sleep(time.Millisecond)
+		assert.Assert(t, tryScheduleCycle(partition) == nil, "no node has room, the cycle must only reserve")
+		assert.Equal(t, i+1, len(app.GetReservations()), "ask %s must be reserved by the cycle", ask.GetAllocationKey())
+	}
+}
+
+func TestTryReservedAllocateAskOrder(t *testing.T) {
+	objects.SetReservationDelay(10 * time.Nanosecond)
+	defer objects.SetReservationDelay(2 * time.Second)
+	partition := newResOrderPartition(t, 4, resOrderConfig{})
+	app := newApplication("app-1", "test", "root.default")
+	assert.NilError(t, partition.AddApplication(app))
+	resOrderAsks(t, partition, app, []*objects.Allocation{
+		resOrderAsk("ask-a", "app-1", 5, 1, 0, nil),
+		resOrderAsk("ask-z", "app-1", 5, 5, 0, nil),
+		resOrderAsk("ask-m", "app-1", 5, 10, 0, nil),
+	})
+	assert.Assert(t, tryScheduleCycle(partition) == nil, "nothing fits yet")
+
+	var winners []string
+	for i := range 3 {
+		resOrderAddNode(t, partition, fmt.Sprintf("node-new-%d", i))
+		result := tryScheduleCycle(partition)
+		assert.Assert(t, result != nil, "one ask must be placed")
+		winners = append(winners, result.Request.GetAllocationKey())
+	}
+	assert.DeepEqual(t, []string{"ask-m", "ask-z", "ask-a"}, winners)
+}
+
+func TestTryReservedAllocateReservedNodeOrder(t *testing.T) {
+	partition := newResOrderPartition(t, 3, resOrderConfig{})
+	app := newApplication("app-1", "test", "root.default")
+	assert.NilError(t, partition.AddApplication(app))
+	keys := []string{"ask-a", "ask-z", "ask-m"}
+	prios := []int32{1, 5, 10}
+	for i, key := range keys {
+		ask := resOrderAsk(key, "app-1", 5, prios[i], 0, nil)
+		assert.NilError(t, app.AddAllocationAsk(ask))
+		partition.reserve(app, partition.GetNode(fmt.Sprintf("node-%d", i+1)), ask)
+	}
+	assert.Equal(t, 3, len(app.GetReservations()))
+	for i := 1; i <= 3; i++ {
+		resOrderReleaseFiller(t, partition, i)
+	}
+
+	var winners []string
+	for range keys {
+		result := partition.tryReservedAllocate()
+		assert.Assert(t, result != nil, "reserved pass must place one ask on its reserved node")
+		winners = append(winners, result.Request.GetAllocationKey()+"@"+result.NodeID)
+	}
+	assert.DeepEqual(t, []string{"ask-m@node-3", "ask-z@node-2", "ask-a@node-1"}, winners)
+}
+
+func TestTryReservedAllocateRequiredNodeOrder(t *testing.T) {
+	// the second node keeps the cluster headroom, so the required-node asks reserve instead of failing
+	partition := newResOrderPartition(t, 2, resOrderConfig{})
+	app := newApplication("app-1", "test", "root.default")
+	assert.NilError(t, partition.AddApplication(app))
+	required := map[string]string{siCommon.DomainYuniKorn + siCommon.KeyRequiredNode: "node-1"}
+	asks := []*objects.Allocation{
+		resOrderAsk("ds-a", "app-1", 5, 1, 0, required),
+		resOrderAsk("ds-z", "app-1", 5, 5, 0, required),
+		resOrderAsk("ds-m", "app-1", 5, 10, 0, required),
+	}
+	objects.SetReservationDelay(10 * time.Nanosecond)
+	defer objects.SetReservationDelay(2 * time.Second)
+	resOrderAsks(t, partition, app, asks)
+	assert.Assert(t, tryScheduleCycle(partition) == nil, "nothing fits yet")
+	assert.Assert(t, asks[0].HasTriggeredPreemption(), "the first ask must have triggered the preemption")
+	assert.Assert(t, !asks[1].HasTriggeredPreemption() && !asks[2].HasTriggeredPreemption(), "only the first ask triggers")
+
+	resOrderReleaseFiller(t, partition, 1)
+	var winners []string
+	for range 2 {
+		result := tryScheduleCycle(partition)
+		assert.Assert(t, result != nil, "one required node ask must be placed")
+		assert.Equal(t, objects.AllocatedReserved, result.ResultType)
+		winners = append(winners, result.Request.GetAllocationKey())
+	}
+	assert.DeepEqual(t, []string{"ds-m", "ds-z"}, winners)
+	assert.Assert(t, tryScheduleCycle(partition) == nil, "the ask that triggered the preemption waits")
+}

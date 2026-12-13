@@ -249,6 +249,28 @@ partitions:
                     cpu: "200"
 `
 
+const wildcardGroupLimitsConfig = `
+partitions:
+    - name: default
+      queues:
+        - name: root
+          parent: true
+          submitacl: '*'
+          queues:
+            - name: default
+              limits:
+                - limit: ""
+                  groups:
+                    - othergroup
+                  maxresources:
+                    cpu: "100"
+                - limit: ""
+                  groups:
+                    - "*"
+                  maxresources:
+                    cpu: "200"
+`
+
 const placementRuleConfig = `
 partitions:
     - name: default
@@ -2331,6 +2353,38 @@ func TestSpecificGroupResourceUsage(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, resp.statusCode, statusCodeError)
 	assert.Equal(t, errInfo.Message, "invalid URL escape \"%Zt\"", jsonMessageError)
 	assert.Equal(t, errInfo.StatusCode, http.StatusBadRequest)
+}
+
+func TestWildcardGroupResourceUsage(t *testing.T) {
+	// testuser is not in othergroup: the usage is tracked by the wildcard group
+	prepareUserAndGroupContext(t, wildcardGroupLimitsConfig)
+	// prepareUserAndGroupContext hides creating a new context so make sure we clean up after use
+	defer schedulerContext.Load().Stop()
+	expected := &dao.GroupResourceUsageDAOInfo{
+		GroupName:    common.Wildcard,
+		Applications: []string{"app-1"},
+		Queues: &dao.ResourceUsageDAOInfo{
+			QueuePath:           "root",
+			ResourceUsage:       map[string]int64{"vcore": 1},
+			RunningApplications: []string{"app-1"},
+			Children: []*dao.ResourceUsageDAOInfo{
+				{
+					QueuePath:           "root.default",
+					ResourceUsage:       map[string]int64{"vcore": 1},
+					MaxResources:        map[string]int64{"cpu": 200},
+					RunningApplications: []string{"app-1"},
+				},
+			},
+		},
+	}
+	// plain and escaped wildcard
+	for _, group := range []string{common.Wildcard, url.QueryEscape(common.Wildcard)} {
+		req, err := createRequest(t, "/ws/v1/partition/default/usage/group", map[string]string{"group": group})
+		assert.NilError(t, err)
+		resp := &MockResponseWriter{}
+		getGroupResourceUsage(resp, req)
+		assertGroupExists(t, resp, expected)
+	}
 }
 
 func TestUsersAndGroupsResourceUsage(t *testing.T) {

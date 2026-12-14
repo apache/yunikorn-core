@@ -483,23 +483,8 @@ func TestCanPreemptAllocation(t *testing.T) {
 	qpsChild1NoAskGuarantee := qpsChild1.Duplicate(make(map[string]*QueuePreemptionSnapshot))
 	qpsChild1NoAskGuarantee.AskQueue = &QueuePreemptionSnapshot{QueuePath: childQ2.QueuePath}
 
-	exemptTests := []struct {
-		name     string
-		qps      *QueuePreemptionSnapshot
-		ancestor *QueuePreemptionSnapshot
-		expected bool
-	}{
-		{name: "nil ask queue", qps: &QueuePreemptionSnapshot{}, ancestor: qpsParent, expected: false},
-		{name: "empty ask queue guaranteed", qps: &QueuePreemptionSnapshot{AskQueue: &QueuePreemptionSnapshot{GuaranteedResource: resources.NewResource()}}, ancestor: qpsParent, expected: false},
-		{name: "ask queue parent exempt", qps: qpsChild1, ancestor: qpsParent, expected: true},
-		{name: "ask queue root exempt", qps: qpsChild1, ancestor: qpsRoot, expected: true},
-		{name: "non-ancestor sibling not exempt", qps: qpsChild1, ancestor: qpsChild1, expected: false},
-	}
-	for _, tc := range exemptTests {
-		t.Run("isExemptAncestor/"+tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expected, tc.qps.isExemptAncestor(tc.ancestor))
-		})
-	}
+	qpsChild1NilAskQueue := qpsChild1.Duplicate(make(map[string]*QueuePreemptionSnapshot))
+	qpsChild1NilAskQueue.AskQueue = nil
 
 	preemptTests := []struct {
 		name     string
@@ -574,6 +559,13 @@ func TestCanPreemptAllocation(t *testing.T) {
 		{
 			name:     "non-exempt ancestor at guaranteed floor blocks victim",
 			qps:      qpsChild1NoAskGuarantee,
+			victim:   resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1}),
+			ask:      resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1}),
+			expected: false,
+		},
+		{
+			name:     "nil ask queue enforces ancestor floor",
+			qps:      qpsChild1NilAskQueue,
 			victim:   resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1}),
 			ask:      resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1}),
 			expected: false,

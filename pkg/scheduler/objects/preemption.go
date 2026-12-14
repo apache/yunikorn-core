@@ -263,11 +263,11 @@ func (p *Preemptor) calculateVictimsByNode(nodeAvailable *resources.Resource, po
 
 	allocationsByQueueSnap := p.duplicateQueueSnapshots()
 
-	// First pass: Check each task to see whether we are able to reduce our shortfall by preempting each
-	// task in turn, and filter out tasks which will cause their queue to drop below guaranteed capacity.
+	// First pass: Check each task to see whether preempting it frees any resource needed by the ask on the node,
+	// and filter out tasks which will cause their queue to drop below guaranteed capacity.
 	// If a task could be preempted without violating queue constraints, add it to either the 'head' list or the
-	// 'tail' list depending on whether the shortfall is reduced. If added to the 'head' list, adjust the node available
-	// capacity and queue snapshot usage immediately; 'tail' tasks are deferred so 'head' gets first claim on headroom.
+	// 'tail' list depending on whether it frees a needed resource on the node. If added to the 'head' list, adjust
+	// the node available capacity and queue snapshot usage immediately; 'tail' tasks are deferred so 'head' gets first claim on headroom.
 	head := make([]*Allocation, 0)
 	tail := make([]*Allocation, 0)
 	index := -1
@@ -284,7 +284,7 @@ func (p *Preemptor) calculateVictimsByNode(nodeAvailable *resources.Resource, po
 		victimResource := victim.GetAllocatedResource()
 		// check to see if the victim frees any resource still needed on the node
 		if helpsAskOnNode(askResource, nodeCurrentAvailable, victimResource) {
-			// shortfall was decreased, so we should keep this task on the main list and adjust usage
+			// victim frees a needed resource on the node, keep on main list and adjust usage
 			queueSnapshot.RemoveAllocation(victimResource)
 			nodeCurrentAvailable.AddTo(victimResource)
 			if nodeCurrentAvailable.FitIn(askResource) && index < 0 {
@@ -292,12 +292,12 @@ func (p *Preemptor) calculateVictimsByNode(nodeAvailable *resources.Resource, po
 			}
 			head = append(head, victim)
 		} else {
-			// shortfall did not change, so task should only be considered as a last resort;
-			// defer mutating queueSnapshot until head has claimed needed headroom
+			// victim does not free any needed resource on the node, defer to tail as last resort
+			// until head has claimed needed headroom
 			tail = append(tail, victim)
 		}
 	}
-	// check to see if enough resources were freed by head (tail cannot reduce node shortfall)
+	// check to see if enough resources were freed by head to fit the ask (tail cannot help fit the ask)
 	if index < 0 {
 		return -1, nil
 	}
@@ -783,8 +783,11 @@ func (qps *QueuePreemptionSnapshot) canPreemptAllocation(victim, ask *resources.
 		}
 	}
 
+	// Exempt shared ancestors when the ask queue defines its own guaranteed quota,
+	// matching GetRemainingGuaranteedResource.
+	hasAskGuaranteed := qps.AskQueue != nil && !qps.AskQueue.GuaranteedResource.IsEmpty()
 	for q := qps; q != nil; q = q.Parent {
-		if qps.isExemptAncestor(q) {
+		if hasAskGuaranteed && q.isAncestorOf(qps.AskQueue) {
 			continue
 		}
 		if !q.GuaranteedResource.IsEmpty() {
@@ -813,15 +816,6 @@ func (qps *QueuePreemptionSnapshot) canPreemptAllocation(victim, ask *resources.
 		}
 	}
 	return true
-}
-
-// isExemptAncestor matches GetRemainingGuaranteedResource by exempting shared ancestors
-// when the ask queue defines its own guaranteed quota.
-func (qps *QueuePreemptionSnapshot) isExemptAncestor(ancestor *QueuePreemptionSnapshot) bool {
-	if qps.AskQueue == nil || qps.AskQueue.GuaranteedResource.IsEmpty() {
-		return false
-	}
-	return ancestor.isAncestorOf(qps.AskQueue)
 }
 
 func (qps *QueuePreemptionSnapshot) usedQuantity(resType string) resources.Quantity {

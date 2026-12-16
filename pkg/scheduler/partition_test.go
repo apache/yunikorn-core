@@ -3312,34 +3312,49 @@ func TestUpdateRootQueue(t *testing.T) {
 }
 
 func TestUpdateRootQueueQuotaPreemption(t *testing.T) {
-	rootConf := func(props map[string]string) configs.PartitionConfig {
+	rootConf := func(delay string) configs.PartitionConfig {
+		var props map[string]string
+		if delay != "" {
+			props = map[string]string{configs.QuotaPreemptionDelay: delay}
+		}
 		return configs.PartitionConfig{
 			Name:   "test",
 			Queues: []configs.QueueConfig{{Name: "root", Parent: true, SubmitACL: "*", Properties: props}},
 		}
 	}
-	delay := map[string]string{configs.QuotaPreemptionDelay: "10s"}
 	tests := []struct {
 		name     string
-		oldProps map[string]string
-		newProps map[string]string
+		oldDelay string
+		newDelay string
+		armed    bool
+		shift    time.Duration // zero: no start time expected after the reload
 	}{
-		{"delay unchanged", delay, delay},
-		{"delay added", nil, delay},
+		{"delay unchanged", "10s", "10s", false, 0},
+		{"delay added", "", "10s", false, 0},
+		{"armed, delay removed", "10s", "", true, 0},
+		{"armed, delay changed", "10s", "20s", true, 10 * time.Second},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			partition, err := newPartitionContext(rootConf(tt.oldProps), rmID, nil, false)
+			partition, err := newPartitionContext(rootConf(tt.oldDelay), rmID, nil, false)
 			assert.NilError(t, err, "partition create failed")
 			defer partition.userGroupCache.Stop()
 			res := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10})
 			err = partition.AddNode(newNodeMaxResource("node-1", res))
 			assert.NilError(t, err, "test node add failed unexpected")
-			partition.root.IncAllocatedResource(resources.Multiply(res, 2), false)
+			// a forced allocation over the root max arms the root when quota preemption is enabled
+			partition.root.IncAllocatedResource(resources.Multiply(res, 2), tt.armed)
+			before := partition.root.GetPartitionQueueDAOInfo(false).QuotaPreemptionStartTime
+			assert.Equal(t, before != 0, tt.armed, "root armed state before the reload not as expected")
 
-			err = partition.updatePartitionDetails(rootConf(tt.newProps))
+			err = partition.updatePartitionDetails(rootConf(tt.newDelay))
 			assert.NilError(t, err, "partition update failed")
-			assert.Equal(t, partition.root.GetPartitionQueueDAOInfo(false).QuotaPreemptionStartTime, int64(0), "config reload must not start quota preemption on the root")
+			after := partition.root.GetPartitionQueueDAOInfo(false).QuotaPreemptionStartTime
+			if tt.shift == 0 {
+				assert.Equal(t, after, int64(0), "root quota preemption start time not cleared")
+			} else {
+				assert.Equal(t, time.Duration(after-before), tt.shift, "root quota preemption start time not shifted by the delay change")
+			}
 		})
 	}
 }

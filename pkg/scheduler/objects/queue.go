@@ -471,7 +471,8 @@ func (sq *Queue) setPreemptionTime(oldMaxResource *resources.Resource, oldDelay 
 		if sq.quotaPreemptionStartTime.IsZero() {
 			// if a delay is set later than the quota change we would like to trigger preemption even if no change for
 			// max resources is detected. preemption trigger will clean up if usage is below max already.
-			if oldDelay == 0 && sq.quotaPreemptionDelay > 0 {
+			// the root max is the cluster size, not a quota: a delay set on the root is there for its children.
+			if oldDelay == 0 && sq.quotaPreemptionDelay > 0 && !sq.isRoot() {
 				sq.quotaPreemptionStartTime = time.Now().Add(sq.quotaPreemptionDelay)
 				log.Log(log.SchedQueue).Info("set quota preemption start time based on delay change",
 					zap.String("queue", sq.QueuePath),

@@ -467,7 +467,8 @@ func (sq *Queue) setPreemptionTime(oldMaxResource *resources.Resource, oldDelay 
 	}
 
 	// adjust the startup based on the diff between the delays if no change
-	if resources.Equals(oldMaxResource, sq.maxResource) {
+	// Equals reads a missing type as zero, so a zero type added to max is a change.
+	if resources.Equals(oldMaxResource, sq.maxResource) && !isQuotaLowered(oldMaxResource, sq.maxResource) {
 		if sq.quotaPreemptionStartTime.IsZero() {
 			// if a delay is set later than the quota change we would like to trigger preemption even if no change for
 			// max resources is detected. preemption trigger will clean up if usage is below max already.

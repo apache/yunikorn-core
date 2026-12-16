@@ -22,7 +22,7 @@ module github.com/apache/yunikorn-core
 go 1.27
 
 require (
-	github.com/apache/yunikorn-scheduler-interface v0.0.0-20261210040725-dff9779773e5
+	github.com/apache/yunikorn-scheduler-interface v1.11.0-0
 	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/google/go-cmp v0.7.0
 	github.com/julienschmidt/httprouter v1.3.0

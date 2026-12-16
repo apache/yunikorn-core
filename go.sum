@@ -2,8 +2,8 @@ github.com/Azure/go-ntlmssp v0.1.1 h1:l+FM/EEMb0U9QZE7mKNEDw5Mu3mFiaa2GKOoTSsNDP
 github.com/Azure/go-ntlmssp v0.1.1/go.mod h1:NYqdhxd/8aAct/s4qSYZEerdPuH1liG2/X9DiVTbhpk=
 github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e h1:4dAU9FXIyQktpoUAgOJK3OTFc/xug0PCXYCqU0FgDKI=
 github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e/go.mod h1:cEWa1LVoE5KvSD9ONXsZrj0z6KqySlCCNKHlLzbqAt4=
-github.com/apache/yunikorn-scheduler-interface v0.0.0-20261210040725-dff9779773e5 h1:EYZgW6A3Gyw6HDeJEfwdkLeAa7n2uiehlK4sGJVhorM=
-github.com/apache/yunikorn-scheduler-interface v0.0.0-20261210040725-dff9779773e5/go.mod h1:jMD/lP8K6XZJz/c9MWsSL0t1R29jmyfCogcD9pxETWc=
+github.com/apache/yunikorn-scheduler-interface v1.11.0-0 h1:m7ctuxluudHbOYg18mC9JVHbRrxiw/Q9wusemppO5sI=
+github.com/apache/yunikorn-scheduler-interface v1.11.0-0/go.mod h1:jMD/lP8K6XZJz/c9MWsSL0t1R29jmyfCogcD9pxETWc=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=

@@ -458,7 +458,7 @@ func (sq *Queue) setPreemptionTime(oldMaxResource *resources.Resource, oldDelay 
 	}
 
 	// usage is below max, so not required to set anything. clear the start time if it was set earlier.
-	// empty usage is checked first: the comparison fails for it when max has a zero type.
+	// the comparison fails for empty usage when max has a zero type.
 	if resources.IsZero(sq.allocatedResource) || sq.maxResource.StrictlyGreaterThanOrEqualsOnlyExisting(sq.allocatedResource) {
 		sq.quotaPreemptionStartTime = time.Time{}
 		log.Log(log.SchedQueue).Info("usage is below max resource, removed quota preemption start time",
@@ -519,7 +519,7 @@ func (sq *Queue) setPreemptionTime(oldMaxResource *resources.Resource, oldDelay 
 		return
 	}
 
-	// Quota has been increased but earlier set quota changes not yet enforced.
+	// Quota has been increased or a type removed, but earlier set quota changes not yet enforced.
 	// Irrespective of whether quota increased from already lowered value or the original value (which is not yet enforced either ways),
 	// decision would be taken later based on the usage then during the scheduling cycle
 	// Adjust the delay only here if it has been changed
@@ -1367,7 +1367,6 @@ func (sq *Queue) IsManaged() bool {
 	return sq.isManaged
 }
 
-// test only
 func (sq *Queue) isRoot() bool {
 	return sq.parent == nil
 }

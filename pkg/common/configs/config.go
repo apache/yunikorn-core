@@ -99,6 +99,11 @@ type QueueConfig struct {
 	Limits          []Limit           `yaml:",omitempty" json:",omitempty"`
 }
 
+// IsParent returns true if the queue is a parent queue: the parent flag is set or child queues are configured.
+func (q QueueConfig) IsParent() bool {
+	return q.Parent || len(q.Queues) > 0
+}
+
 // ChildTemplate set on a parent queue with settings to be applied to the child created via a placement rule.
 type ChildTemplate struct {
 	MaxApplications uint64            `yaml:",omitempty" json:",omitempty"`

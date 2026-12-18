@@ -377,6 +377,42 @@ func TestGetNodeIterator(t *testing.T) {
 	}
 }
 
+func TestNodeIteratorForeignAllocation(t *testing.T) {
+	nc := NewNodeCollection("test")
+	nc.SetNodeSortingPolicy(NewNodeSortingPolicy(policies.FairSortPolicy.String(), nil))
+	nodeA := newNode("node-a", map[string]resources.Quantity{"vcore": 100})
+	nodeB := newNode("node-b", map[string]resources.Quantity{"vcore": 100})
+	assert.NilError(t, nc.AddNode(nodeA), "adding node-a failed")
+	assert.NilError(t, nc.AddNode(nodeB), "adding node-b failed")
+	nodeA.AddAllocation(newAllocation(appID1, "node-a", resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10})))
+	nodeB.AddAllocation(newAllocation(appID1, "node-b", resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 50})))
+
+	getOrder := func() []string {
+		var order []string
+		nc.GetNodeIterator().ForEachNode(func(node *Node) bool {
+			order = append(order, node.NodeID)
+			return true
+		})
+		return order
+	}
+	// fair: least used node first
+	assert.DeepEqual(t, getOrder(), []string{"node-a", "node-b"})
+
+	// add a foreign allocation on node-a: it is now the most used node
+	nodeA.AddAllocation(newForeignAllocation(foreignAlloc1, "node-a", resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 70})))
+	assert.DeepEqual(t, getOrder(), []string{"node-b", "node-a"})
+
+	// remove the foreign allocation: node-a is the least used node again
+	nodeA.RemoveAllocation(foreignAlloc1)
+	assert.DeepEqual(t, getOrder(), []string{"node-a", "node-b"})
+
+	// add a small foreign allocation and grow it: node-a is the most used node again
+	nodeA.AddAllocation(newForeignAllocation(foreignAlloc1, "node-a", resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10})))
+	assert.DeepEqual(t, getOrder(), []string{"node-a", "node-b"})
+	nodeA.UpdateForeignAllocation(newForeignAllocation(foreignAlloc1, "node-a", resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 60})))
+	assert.DeepEqual(t, getOrder(), []string{"node-b", "node-a"})
+}
+
 // TestNodeIteratorReserveUpdate reservation add or remove should not need a node collection update make sure it works.
 // YUNIKORN-2976 removed the listener notify in Reserve and unReserve
 func TestNodeIteratorReserveUpdate(t *testing.T) {

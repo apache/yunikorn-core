@@ -1193,7 +1193,8 @@ func getGroupResourceUsage(w http.ResponseWriter, r *http.Request) {
 		buildJSONErrorResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if !configs.GroupRegExp.MatchString(unescapedGroupName) {
+	// the wildcard group tracks the users that do not match a named group limit
+	if unescapedGroupName != common.Wildcard && !configs.GroupRegExp.MatchString(unescapedGroupName) {
 		buildJSONErrorResponse(w, InvalidGroupName, http.StatusBadRequest)
 		return
 	}

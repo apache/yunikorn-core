@@ -357,6 +357,12 @@ func getApplicationDAO(app *objects.Application) *dao.ApplicationDAOInfo {
 		PlaceholderResource: app.GetTrackedDAOMap("placeholderResource"),
 	}
 
+	// the start time is only set once the application runs: leave it out of the DAO before that
+	var startTime int64
+	if appStart := app.StartTime(); !appStart.IsZero() {
+		startTime = appStart.UnixMilli()
+	}
+
 	return &dao.ApplicationDAOInfo{
 		ApplicationID:           app.ApplicationID,
 		UsedResource:            app.GetAllocatedResource().DAOMap(),
@@ -378,7 +384,7 @@ func getApplicationDAO(app *objects.Application) *dao.ApplicationDAOInfo {
 		HasReserved:             app.HasReserved(),
 		Reservations:            app.GetReservations(),
 		MaxRequestPriority:      app.GetAskMaxPriority(),
-		StartTime:               app.StartTime().UnixMilli(),
+		StartTime:               startTime,
 		ResourceHistory:         resHistory,
 		BackoffDeadline:         common.ZeroTimeInUnixNano(app.GetBackoffDeadline()),
 	}

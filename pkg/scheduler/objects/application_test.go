@@ -5588,3 +5588,91 @@ func TestCancelMatchingReservations(t *testing.T) {
 	assert.Equal(t, released, 0)
 	assert.Equal(t, remaining, 0)
 }
+
+func TestPlaceholderPreemptionPending(t *testing.T) {
+	// create a fake queue
+	queue, err := createRootQueue(nil)
+	assert.NilError(t, err, "queue create failed")
+
+	phRes := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1})
+
+	app, _ := newApplicationWithPlaceholderTimeout(appID1, "default", "root.a", 10000)
+	if app == nil || app.ApplicationID != appID1 {
+		t.Fatalf("app create failed which should not have %v", app)
+	}
+	app.gangSchedulingStyle = Soft
+	// fake the queue assignment
+	app.queue = queue
+	// more placeholder resources requested than just for one placeholder
+	app.placeholderAsk = resources.Multiply(phRes, 5)
+	// app should be new
+	assert.Assert(t, app.IsNew(), "New application did not return new state: %s", app.CurrentState())
+
+	// Add placeholder asks
+	ask := newAllocationAskTG(aKey, appID1, tg1, phRes)
+	err = app.AddAllocationAsk(ask)
+	assert.NilError(t, err, "ask should have been added to app")
+	ask = newAllocationAskTG(aKey2, appID1, tg1, phRes)
+	err = app.AddAllocationAsk(ask)
+	assert.NilError(t, err, "ask should have been added to app")
+	// app with ask, even for placeholder, should be accepted
+	assert.Assert(t, app.IsAccepted(), "application did not change to accepted state: %s", app.CurrentState())
+
+	// more placeholders are waiting app should not move state yet
+	ask.nodeID = nodeID1
+	err = app.AddAllocation(ask)
+	assert.NilError(t, err, "allocation should have been added to app")
+	assert.Assert(t, app.IsAccepted(), "Application should have stayed in Accepted, changed unexpectedly: %s", app.CurrentState())
+	assert.Assert(t, app.placeholderTimer != nil, "Placeholder timer should be set")
+	// remove the allocation itself, leave the pending placeholder ask
+	removed := app.RemoveAllocation(aKey2, si.TerminationType_TIMEOUT)
+	assert.Assert(t, removed != nil, "Nil allocation was returned")
+	assert.Assert(t, app.IsAccepted(), "Application should have stayed in Accepted, changed unexpectedly: %s", app.CurrentState())
+	assert.Assert(t, app.placeholderTimer != nil, "Placeholder timer should still be set")
+
+	log := app.GetStateLog()
+	assert.Equal(t, len(log), 1, "wrong number of app events")
+	assert.Equal(t, log[0].ApplicationState, Accepted.String())
+}
+
+func TestPlaceholderPreemptionLast(t *testing.T) {
+	// create a fake queue
+	queue, err := createRootQueue(nil)
+	assert.NilError(t, err, "queue create failed")
+
+	phRes := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1})
+
+	app, _ := newApplicationWithPlaceholderTimeout(appID1, "default", "root.a", 10000)
+	if app == nil || app.ApplicationID != appID1 {
+		t.Fatalf("app create failed which should not have %v", app)
+	}
+	app.gangSchedulingStyle = Soft
+	// fake the queue assignment
+	app.queue = queue
+	app.placeholderAsk = phRes.Clone()
+	// app should be new
+	assert.Assert(t, app.IsNew(), "New application did not return new state: %s", app.CurrentState())
+
+	ask := newAllocationAskTG(aKey, appID1, tg1, phRes)
+	err = app.AddAllocationAsk(ask)
+	assert.NilError(t, err, "ask should have been added to app")
+	// app with ask, even for placeholder, should be accepted
+	assert.Assert(t, app.IsAccepted(), "application did not change to accepted state: %s", app.CurrentState())
+
+	// There is only one placeholder requested, and it gets allocated the app moves to Running: all placeholders done
+	ask.nodeID = nodeID1
+	err = app.AddAllocation(ask)
+	assert.NilError(t, err, "allocation should have been added to app")
+	assert.Assert(t, app.IsRunning(), "Application should have moved to Running, change not seen: %s", app.CurrentState())
+	assert.Assert(t, app.placeholderTimer != nil, "Placeholder timer should be set")
+	// remove the allocation, all placeholders have been processed remove the placeholder timer
+	removed := app.RemoveAllocation(aKey, si.TerminationType_TIMEOUT)
+	assert.Assert(t, removed != nil, "Nil allocation was returned")
+	assert.Assert(t, app.IsRunning(), "Application should have stayed in Running, changed unexpectedly: %s", app.CurrentState())
+	assert.Assert(t, app.placeholderTimer == nil, "Placeholder timer should not be set anymore")
+
+	log := app.GetStateLog()
+	assert.Equal(t, len(log), 2, "wrong number of app events")
+	assert.Equal(t, log[0].ApplicationState, Accepted.String())
+	assert.Equal(t, log[1].ApplicationState, Running.String())
+}

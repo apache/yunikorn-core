@@ -19,8 +19,10 @@
 package objects
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -1782,6 +1784,24 @@ func (sa *Application) isReservationExpired(ask *Allocation, reservedFor time.Du
 	return !sa.checkHeadRooms(ask, userHeadroom, sa.queue.getMaxHeadRoom())
 }
 
+// sortedReservations orders the reservations by ask priority, highest first, then by oldest create time and allocation key.
+// The caller must hold the application lock.
+func (sa *Application) sortedReservations() []*reservation {
+	reserves := slices.Collect(maps.Values(sa.reservations))
+	if len(reserves) > 1 {
+		slices.SortFunc(reserves, func(l, r *reservation) int {
+			if c := cmp.Compare(r.alloc.GetPriority(), l.alloc.GetPriority()); c != 0 {
+				return c
+			}
+			if c := l.alloc.GetCreateTime().Compare(r.alloc.GetCreateTime()); c != 0 {
+				return c
+			}
+			return cmp.Compare(l.allocKey, r.allocKey)
+		})
+	}
+	return reserves
+}
+
 // tryReservedAllocate tries allocating an outstanding reservation
 func (sa *Application) tryReservedAllocate(headRoom *resources.Resource, nodeIterator func() NodeIterator) *AllocationResult {
 	sa.Lock()
@@ -1791,7 +1811,7 @@ func (sa *Application) tryReservedAllocate(headRoom *resources.Resource, nodeIte
 	userHeadroom := ugm.GetUserManager().Headroom(sa.queuePath, sa.ApplicationID, sa.user)
 
 	// process all outstanding reservations and pick the first one that fits
-	for _, reserve := range sa.reservations {
+	for _, reserve := range sa.sortedReservations() {
 		ask := sa.requests[reserve.allocKey]
 		// sanity check and cleanup if needed
 		if ask == nil || ask.IsAllocated() {
@@ -1867,7 +1887,7 @@ func (sa *Application) tryReservedAllocate(headRoom *resources.Resource, nodeIte
 	}
 
 	// try this on all other nodes
-	for _, reserve := range sa.reservations {
+	for _, reserve := range sa.sortedReservations() {
 		// Other nodes cannot be tried if a required node is requested
 		alloc := reserve.alloc
 		if alloc.GetRequiredNode() != "" {

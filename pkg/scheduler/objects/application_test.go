@@ -5588,3 +5588,80 @@ func TestCancelMatchingReservations(t *testing.T) {
 	assert.Equal(t, released, 0)
 	assert.Equal(t, remaining, 0)
 }
+
+func TestTryReservedAllocateAskKeys(t *testing.T) {
+	now := time.Now().Add(-time.Hour).Truncate(time.Second)
+	type reserved struct {
+		key     string
+		prio    int32
+		created time.Time
+	}
+	tests := []struct {
+		name     string
+		asks     []reserved
+		expected []string
+	}{
+		{
+			name:     "priority first",
+			asks:     []reserved{{"ask-a", 1, now}, {"ask-z", 5, now}, {"ask-m", 10, now}},
+			expected: []string{"ask-m", "ask-z", "ask-a"},
+		},
+		{
+			name:     "create time",
+			asks:     []reserved{{"ask-a", 1, now}, {"ask-z", 1, now.Add(-time.Second)}, {"ask-m", 1, now.Add(-2 * time.Second)}},
+			expected: []string{"ask-m", "ask-z", "ask-a"},
+		},
+		{
+			name: "allocation key",
+			asks: []reserved{
+				{"ask-f", 1, now}, {"ask-b", 1, now}, {"ask-e", 1, now},
+				{"ask-a", 1, now}, {"ask-d", 1, now}, {"ask-c", 1, now},
+			},
+			expected: []string{"ask-a", "ask-b", "ask-c", "ask-d", "ask-e", "ask-f"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// each run starts from a new map, so one run is not enough to see a missing key
+			for range 20 {
+				app, _, _ := newReservationTestSetup(t, "")
+				app.reservations = make(map[string]*reservation)
+				one := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1})
+				var nodes []*Node
+				asks := make(map[string]*Allocation)
+				for i, r := range tt.asks {
+					ask := newAllocationAskPriority(r.key, appID1, one, r.prio)
+					ask.createTime = r.created
+					assert.NilError(t, app.AddAllocationAsk(ask))
+					node := newNodeRes(fmt.Sprintf("node-%d", i), resources.NewResourceFromMap(map[string]resources.Quantity{"first": 8}))
+					assert.NilError(t, app.Reserve(node, ask))
+					nodes = append(nodes, node)
+					asks[r.key] = ask
+				}
+				headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100})
+				var winners []string
+				for range tt.asks {
+					result := app.tryReservedAllocate(headRoom, getNodeIteratorFn(nodes...))
+					assert.Assert(t, result != nil, "a reservation must be allocated")
+					key := result.Request.GetAllocationKey()
+					winners = append(winners, key)
+					assert.Equal(t, 1, app.UnReserve(nodes[slices.IndexFunc(nodes, func(n *Node) bool { return n.NodeID == result.NodeID })], asks[key]))
+				}
+				assert.DeepEqual(t, tt.expected, winners)
+			}
+		})
+	}
+}
+
+// The second loop must not retry a reservation the first loop removed.
+func TestTryReservedAllocateExpiredNotRetried(t *testing.T) {
+	app, ask, node := newReservationTestSetup(t, "")
+	app.queue.reservationMaxTime = time.Hour
+	app.reservations[ask.allocationKey].createTime = time.Now().Add(-2 * time.Hour)
+	other := newNodeRes(nodeID2, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 8}))
+
+	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100})
+	result := app.tryReservedAllocate(headRoom, getNodeIteratorFn(node, other))
+	assert.Assert(t, result == nil, "the expired reservation must not be allocated")
+	assert.Equal(t, len(app.reservations), 0, "reservation should have been cancelled")
+}

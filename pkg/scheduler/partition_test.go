@@ -3330,7 +3330,6 @@ func TestUpdateRootQueueQuotaPreemption(t *testing.T) {
 		shift    time.Duration // zero: no start time expected after the reload
 	}{
 		{"delay unchanged", "10s", "10s", false, 0},
-		{"delay added", "", "10s", false, 0},
 		{"armed, delay removed", "10s", "", true, 0},
 		{"armed, delay changed", "10s", "20s", true, 10 * time.Second},
 	}

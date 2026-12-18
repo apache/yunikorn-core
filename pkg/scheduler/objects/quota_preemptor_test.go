@@ -148,6 +148,7 @@ func TestQuotaChangeTryPreemption(t *testing.T) {
 	events.Init()
 	eventSystem := events.GetEventSystem().(*events.EventSystemImpl) //nolint:errcheck
 	eventSystem.StartServiceWithPublisher(false)
+	defer eventSystem.Stop()
 	leaf, err := NewConfiguredQueue(configs.QueueConfig{
 		Name: "leaf",
 	}, nil, false, nil)
@@ -605,6 +606,7 @@ func TestQuotaChangeTryPreemptionForParentQueue(t *testing.T) {
 	events.Init()
 	eventSystem := events.GetEventSystem().(*events.EventSystemImpl) //nolint:errcheck
 	eventSystem.StartServiceWithPublisher(false)
+	defer eventSystem.Stop()
 	node := NewNode(&si.NodeInfo{
 		NodeID:     "node",
 		Attributes: nil,
@@ -817,6 +819,7 @@ func TestQuotaChangeTryPreemption_MultipleApplications(t *testing.T) {
 	events.Init()
 	eventSystem := events.GetEventSystem().(*events.EventSystemImpl) //nolint:errcheck
 	eventSystem.StartServiceWithPublisher(false)
+	defer eventSystem.Stop()
 
 	testCases := []struct {
 		name                    string

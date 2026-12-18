@@ -825,8 +825,12 @@ func TestAddRemoveListener(t *testing.T) {
 	node := newNodeRes("node-123", total)
 	node.AddListener(&tl)
 	assert.Equal(t, 0, tl.updateCount, "listener should not have fired")
+	node.SetSchedulable(true)
+	assert.Equal(t, 0, tl.updateCount, "listener should not fire when schedulable is unchanged")
 	node.SetSchedulable(false)
 	assert.Equal(t, 1, tl.updateCount, "listener should have fired once")
+	node.SetSchedulable(false)
+	assert.Equal(t, 1, tl.updateCount, "listener should not fire when schedulable remains false")
 	node.RemoveListener(&tl)
 	node.SetSchedulable(true)
 	assert.Equal(t, 1, tl.updateCount, "listener should not have fired again")
@@ -891,11 +895,18 @@ func TestNodeEvents(t *testing.T) {
 	assert.Equal(t, int64(90), event.Resource.Resources["memory"].Value)
 
 	mockEvents.Reset()
+	// Setting the same value should be a no-op and emit no event
+	node.SetSchedulable(true)
+	assert.Equal(t, 0, len(mockEvents.Events))
 	node.SetSchedulable(false)
+	assert.Equal(t, 1, len(mockEvents.Events))
 	event = mockEvents.Events[0]
 	assert.Equal(t, si.EventRecord_NODE, event.Type)
 	assert.Equal(t, si.EventRecord_SET, event.EventChangeType)
 	assert.Equal(t, si.EventRecord_NODE_SCHEDULABLE, event.EventChangeDetail)
+	// Repeated SetSchedulable(false) should not emit a duplicate event
+	node.SetSchedulable(false)
+	assert.Equal(t, 1, len(mockEvents.Events))
 
 	mockEvents.Reset()
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{"cpu": 10})

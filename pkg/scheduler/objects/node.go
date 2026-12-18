@@ -66,6 +66,10 @@ type Node struct {
 }
 
 func NewNode(proto *si.NodeInfo) *Node {
+	return NewNodeWithSchedulable(proto, true)
+}
+
+func NewNodeWithSchedulable(proto *si.NodeInfo, schedulable bool) *Node {
 	// safeguard against panic
 	if proto == nil {
 		return nil
@@ -78,7 +82,7 @@ func NewNode(proto *si.NodeInfo) *Node {
 		allocatedResource: resources.NewResource(),
 		occupiedResource:  resources.NewResource(),
 		allocations:       make(map[string]*Allocation),
-		schedulable:       true,
+		schedulable:       schedulable,
 		listeners:         make([]NodeListener, 0),
 	}
 	sn.nodeEvents = schedEvt.NewNodeEvents(events.GetEventSystem())
@@ -260,15 +264,23 @@ func (sn *Node) getAllocations(foreign bool) []*Allocation {
 	return arr
 }
 
-// Set the node to unschedulable.
-// This will cause the node to be skipped during the scheduling cycle.
-// Visible for testing only
+// Set the node to schedulable/unschedulable.
+// This will cause the node to be skipped during the scheduling cycle when false.
 func (sn *Node) SetSchedulable(schedulable bool) {
-	defer sn.notifyListeners()
+	if sn.setSchedulable(schedulable) {
+		sn.notifyListeners()
+	}
+}
+
+func (sn *Node) setSchedulable(schedulable bool) bool {
 	sn.Lock()
 	defer sn.Unlock()
+	if sn.schedulable == schedulable {
+		return false
+	}
 	sn.schedulable = schedulable
 	sn.nodeEvents.SendNodeSchedulableChangedEvent(sn.NodeID, sn.schedulable)
+	return true
 }
 
 // Can this node be used in scheduling.
@@ -747,6 +759,12 @@ func (sn *Node) SendNodeAddedEvent() {
 	sn.RLock()
 	defer sn.RUnlock()
 	sn.nodeEvents.SendNodeAddedEvent(sn.NodeID, sn.totalResource.Clone(), sn.GetInstanceType())
+}
+
+func (sn *Node) SendNodeSchedulableChangedEvent() {
+	sn.RLock()
+	defer sn.RUnlock()
+	sn.nodeEvents.SendNodeSchedulableChangedEvent(sn.NodeID, sn.schedulable)
 }
 
 func (sn *Node) SendNodeRemovedEvent() {

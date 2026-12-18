@@ -140,6 +140,11 @@ func normalise(name string) string {
 	return strings.ToLower(name)
 }
 
+// A name is fully qualified when a queue name follows the "root." prefix.
+func isQualified(name string) bool {
+	return strings.HasPrefix(name, configs.RootQueue+configs.DOT) && len(name) > len(configs.RootQueue+configs.DOT)
+}
+
 // Replace all dots in the generated queue name before making it a fully qualified name.
 func replaceDot(name string) string {
 	return strings.ReplaceAll(name, configs.DOT, configs.DotReplace)

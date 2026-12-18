@@ -848,7 +848,7 @@ func getLongestStaticPath(rule PlacementRule) (string, string, bool, error) {
 		}
 
 		queueName := r.Value
-		qualified := strings.HasPrefix(queueName, RootQueue)
+		qualified := strings.HasPrefix(queueName, RootQueue+DOT) && len(queueName) > len(RootQueue+DOT)
 		if qualified {
 			if staticPath != "" {
 				// error, only the first fixed rule can be fully qualified

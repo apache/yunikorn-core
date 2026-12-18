@@ -441,3 +441,30 @@ func TestNodeIteratorReserveUpdate(t *testing.T) {
 	})
 	assert.Equal(t, len(itNodes), count, "wrong length")
 }
+
+// TestNodeIteratorAllocationResize a change of the allocated resources of an existing allocation must re-sort the node
+func TestNodeIteratorAllocationResize(t *testing.T) {
+	nc := NewNodeCollection("test")
+	nc.SetNodeSortingPolicy(NewNodeSortingPolicy(policies.FairSortPolicy.String(), nil))
+	nodeA := newNode("node-a", map[string]resources.Quantity{"vcore": 100})
+	nodeB := newNode("node-b", map[string]resources.Quantity{"vcore": 100})
+	assert.NilError(t, nc.AddNode(nodeA), "adding node-a failed")
+	assert.NilError(t, nc.AddNode(nodeB), "adding node-b failed")
+	nodeA.AddAllocation(newAllocation(appID1, "node-a", resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10})))
+	nodeB.AddAllocation(newAllocation(appID1, "node-b", resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 50})))
+
+	getOrder := func() []string {
+		var order []string
+		nc.GetNodeIterator().ForEachNode(func(node *Node) bool {
+			order = append(order, node.NodeID)
+			return true
+		})
+		return order
+	}
+	// fair: least used node first
+	assert.DeepEqual(t, getOrder(), []string{"node-a", "node-b"})
+
+	// resize the allocation on node-a: it is now the most used node
+	nodeA.UpdateAllocatedResource(resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 80}))
+	assert.DeepEqual(t, getOrder(), []string{"node-b", "node-a"})
+}

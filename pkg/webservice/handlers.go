@@ -359,8 +359,8 @@ func getApplicationDAO(app *objects.Application) *dao.ApplicationDAOInfo {
 
 	// the start time is only set once the application runs: leave it out of the DAO before that
 	var startTime int64
-	if appStart := app.StartTime(); !appStart.IsZero() {
-		startTime = appStart.UnixMilli()
+	if !app.StartTime().IsZero() {
+		startTime = app.StartTime().UnixMilli()
 	}
 
 	return &dao.ApplicationDAOInfo{

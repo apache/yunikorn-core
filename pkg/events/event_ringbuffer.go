@@ -111,6 +111,7 @@ func (e *eventRingBuffer) getEventsFromID(id uint64, count uint64) ([]*si.EventR
 	}
 	// limit count to the capacity
 	count = min(count, e.capacity)
+	// pos < capacity and count <= capacity, capacity is capped at configs.MaxEventCapacity: no overflow
 	// possible wrap case full buffer and pos after or on the current head
 	if e.full && pos >= e.head {
 		// first range never passes the end of the slice
@@ -121,10 +122,9 @@ func (e *eventRingBuffer) getEventsFromID(id uint64, count uint64) ([]*si.EventR
 		}
 		// second range only if still events left to fetch
 		var r2 *eventRange
-		end = pos + count - e.capacity
-		if end > 0 {
+		if pos+count > e.capacity {
 			// never fetch pass the current head
-			end = min(end, e.head)
+			end = min(pos+count-e.capacity, e.head)
 			r2 = &eventRange{
 				start: 0,
 				end:   end,
@@ -236,7 +236,6 @@ func (e *eventRingBuffer) Resize(newSize uint64) {
 
 	// Calculate the index from where to start copying (the oldest event)
 	startIndex := (e.head + e.capacity - numEventsToCopy) % e.capacity
-	endIndex := (startIndex + numEventsToCopy - 1) % e.capacity
 
 	prevLowestId := e.getLowestID()
 	e.updateLowestID(initialSize, newSize)
@@ -251,11 +250,14 @@ func (e *eventRingBuffer) Resize(newSize uint64) {
 	// Copy existing events to the new buffer
 	// We determine the range of elements to copy based on the relative positions of the head and tail in the circular buffer.
 	// If the tail is ahead of the head (wrap-around scenario), we copy in two steps to ensure the correct order.
-	if endIndex >= startIndex {
-		copy(newEvents, e.events[startIndex:endIndex+1])
-	} else {
-		copy(newEvents, e.events[startIndex:])
-		copy(newEvents[e.capacity-startIndex:], e.events[:endIndex+1])
+	if numEventsToCopy > 0 {
+		endIndex := (startIndex + numEventsToCopy - 1) % e.capacity
+		if endIndex >= startIndex {
+			copy(newEvents, e.events[startIndex:endIndex+1])
+		} else {
+			copy(newEvents, e.events[startIndex:])
+			copy(newEvents[e.capacity-startIndex:], e.events[:endIndex+1])
+		}
 	}
 
 	e.capacity = newSize

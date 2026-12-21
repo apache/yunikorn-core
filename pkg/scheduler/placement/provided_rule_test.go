@@ -89,6 +89,13 @@ partitions:
 		t.Errorf("provided rule placed app in incorrect queue '%s', error %v", queue, err)
 	}
 
+	// a trailing dot after root is not a qualified name
+	appInfo = newApplication("app1", "default", "root.", user, tags, nil, "")
+	queue, err = pr.placeApplication(appInfo, queueFunc)
+	if queue != "root.root_dot_" || err != nil {
+		t.Errorf("provided rule placed app in incorrect queue '%s', error %v", queue, err)
+	}
+
 	// trying to place in invalid queue
 	appInfo = newApplication("app1", "default", "root.unkno!wn", user, tags, nil, "")
 	conf = configs.PlacementRule{
@@ -292,7 +299,7 @@ func TestProvidedRuleParent(t *testing.T) {
 		t.Errorf("provided rule placed app in incorrect queue '%s', err %v", queue, err)
 	}
 
-	// parent name not has prefix
+	// parent fixed rule named root creates root.root
 	conf = configs.PlacementRule{
 		Name:   "provided",
 		Create: true,
@@ -300,8 +307,9 @@ func TestProvidedRuleParent(t *testing.T) {
 			Name:   "provided",
 			Create: true,
 			Parent: &configs.PlacementRule{
-				Name:  "fixed",
-				Value: "root",
+				Name:   "fixed",
+				Value:  "root",
+				Create: true,
 			},
 		},
 	}

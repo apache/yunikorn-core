@@ -20,6 +20,7 @@ package placement
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"gotest.tools/v3/assert"
@@ -27,6 +28,7 @@ import (
 	"github.com/apache/yunikorn-core/pkg/common"
 	"github.com/apache/yunikorn-core/pkg/common/configs"
 	"github.com/apache/yunikorn-core/pkg/common/security"
+	"github.com/apache/yunikorn-core/pkg/scheduler/objects"
 	"github.com/apache/yunikorn-core/pkg/scheduler/placement/types"
 	siCommon "github.com/apache/yunikorn-scheduler-interface/lib/go/common"
 )
@@ -333,6 +335,31 @@ partitions:
 	if err == nil || queueName != "" {
 		t.Errorf("draining queue: app should not have been placed, queue: '%s', error: %v", queueName, err)
 	}
+}
+
+func TestManagerPlaceAppRootPrefix(t *testing.T) {
+	data := `
+partitions:
+  - name: default
+    queues:
+      - name: root
+        submitacl: "*"
+`
+	err := initQueueStructure([]byte(data))
+	assert.NilError(t, err, "setting up the queue config failed")
+	// like the partition lookup: a name that does not start at root never resolves
+	strictQueueFn := func(name string) *objects.Queue {
+		if name != configs.RootQueue && !strings.HasPrefix(name, configs.RootQueue+configs.DOT) {
+			return nil
+		}
+		return queueFunc(name)
+	}
+	man := NewPlacementManager([]configs.PlacementRule{{Name: "fixed", Value: "rootx", Create: true}}, strictQueueFn, false)
+	user := security.UserGroup{User: "testuser", Groups: []string{}}
+	app := newApplication("app1", "default", "", user, nil, nil, "")
+	err = man.PlaceApplication(app)
+	assert.NilError(t, err)
+	assert.Equal(t, "root.rootx", app.GetQueuePath())
 }
 
 //nolint:funlen

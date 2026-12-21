@@ -6004,6 +6004,45 @@ func TestForeignAllocation(t *testing.T) {
 	assert.Equal(t, 0, len(node.GetYunikornAllocations()))
 }
 
+// partitionLockListener records if the partition lock is held when the node notifies its listeners
+type partitionLockListener struct {
+	pc      *PartitionContext
+	updates int
+	locked  bool
+}
+
+func (l *partitionLockListener) NodeUpdated(_ *objects.Node) {
+	l.updates++
+	if l.pc.TryRLock() {
+		l.pc.RUnlock()
+	} else {
+		l.locked = true
+	}
+}
+
+func TestRemoveForeignAllocationNotifyWithoutLock(t *testing.T) {
+	setupUGM()
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+	node := newNodeMaxResource(nodeID1, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}))
+	assert.NilError(t, partition.AddNode(node))
+	_, allocCreated, err := partition.UpdateAllocation(newForeignAllocation(foreignAlloc1, nodeID1, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 1})))
+	assert.NilError(t, err)
+	assert.Assert(t, allocCreated)
+
+	listener := &partitionLockListener{pc: partition}
+	node.AddListener(listener)
+	released, confirmed := partition.removeAllocation(&si.AllocationRelease{
+		AllocationKey: foreignAlloc1,
+	})
+	assert.Assert(t, released == nil)
+	assert.Assert(t, confirmed == nil)
+	assert.Assert(t, node.GetAllocation(foreignAlloc1) == nil, "foreign allocation not removed from the node")
+	assert.Equal(t, 1, listener.updates, "listener update expected")
+	assert.Assert(t, !listener.locked, "partition lock held while notifying the node listeners")
+}
+
 // TestForeignAllocationMarkPreemptedError tests the error handling when marking a released allocation as preempted
 func TestForeignAllocationMarkPreemptedError(t *testing.T) {
 	setupUGM()

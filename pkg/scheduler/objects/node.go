@@ -331,7 +331,7 @@ func (sn *Node) FitInNode(resRequest *resources.Resource) bool {
 func (sn *Node) RemoveAllocation(allocationKey string) *Allocation {
 	var alloc *Allocation
 	defer func() {
-		if alloc != nil && !alloc.IsForeign() {
+		if alloc != nil {
 			sn.notifyListeners()
 		}
 	}()
@@ -377,10 +377,16 @@ func (sn *Node) AddAllocation(alloc *Allocation) {
 
 // UpdateForeignAllocation updates a foreign allocation and re-calculates the available/occupied resources
 func (sn *Node) UpdateForeignAllocation(alloc *Allocation) *Allocation {
+	var existing *Allocation
+	defer func() {
+		if existing != nil {
+			sn.notifyListeners()
+		}
+	}()
 	sn.Lock()
 	defer sn.Unlock()
 	key := alloc.GetAllocationKey()
-	existing := sn.allocations[key]
+	existing = sn.allocations[key]
 	sn.allocations[key] = alloc
 	if existing == nil {
 		log.Log(log.SchedNode).Debug("unknown allocation to update",
@@ -419,7 +425,7 @@ func (sn *Node) addAllocationInternal(alloc *Allocation, force bool) bool {
 	foreign := alloc.IsForeign()
 	defer func() {
 		// check result to ensure we don't notify listeners unnecessarily
-		if result && !foreign {
+		if result {
 			sn.notifyListeners()
 		}
 	}()

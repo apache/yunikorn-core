@@ -1860,11 +1860,10 @@ func (pc *PartitionContext) updatePhAllocationCount(released []*objects.Allocati
 	}
 }
 
+// removeForeignAllocation removes the foreign allocation from the partition and the node.
+// NOTE: this is a lock free call. It must NOT be called holding the PartitionContext lock.
 func (pc *PartitionContext) removeForeignAllocation(allocID string) {
-	pc.Lock()
-	defer pc.Unlock()
-	alloc := pc.foreignAllocs[allocID]
-	delete(pc.foreignAllocs, allocID)
+	alloc := pc.deleteForeignAlloc(allocID)
 	if alloc == nil {
 		log.Log(log.SchedPartition).Debug("Tried to remove a non-existing foreign allocation",
 			zap.String("allocationID", allocID))
@@ -1885,6 +1884,15 @@ func (pc *PartitionContext) removeForeignAllocation(allocID string) {
 		zap.String("allocationID", allocID),
 		zap.String("nodeID", nodeID))
 	node.RemoveAllocation(allocID)
+}
+
+// deleteForeignAlloc removes the foreign allocation from the partition and returns it
+func (pc *PartitionContext) deleteForeignAlloc(allocID string) *objects.Allocation {
+	pc.Lock()
+	defer pc.Unlock()
+	alloc := pc.foreignAllocs[allocID]
+	delete(pc.foreignAllocs, allocID)
+	return alloc
 }
 
 func (pc *PartitionContext) GetCurrentState() string {

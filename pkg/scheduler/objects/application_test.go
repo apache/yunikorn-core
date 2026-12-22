@@ -22,11 +22,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	godeadlock "github.com/sasha-s/go-deadlock"
 	"gotest.tools/v3/assert"
 
 	"github.com/apache/yunikorn-core/pkg/common"
@@ -54,6 +57,12 @@ var (
 		return nil
 	}
 )
+
+func TestMain(m *testing.M) {
+	// Pooled deadlock timers cannot be reused across synctest bubbles.
+	godeadlock.Opts.TimerPool = godeadlock.TimerPoolDisabled
+	os.Exit(m.Run())
+}
 
 func setupUGM() {
 	userManager := ugm.GetUserManager()
@@ -1567,96 +1576,95 @@ func TestTimeoutPlaceholderHard(t *testing.T) {
 }
 
 func runTimeoutPlaceholderTest(t *testing.T, expectedState string, gangSchedulingStyle string) {
-	setupUGM()
-	// create a fake queue
-	queue, err := createRootQueue(nil)
-	assert.NilError(t, err, "queue create failed")
+	synctest.Test(t, func(t *testing.T) {
+		setupUGM()
+		// create a fake queue
+		queue, err := createRootQueue(nil)
+		assert.NilError(t, err, "queue create failed")
 
-	originalPhTimeout := defaultPlaceholderTimeout
-	defaultPlaceholderTimeout = 5 * time.Millisecond
-	defer func() { defaultPlaceholderTimeout = originalPhTimeout }()
+		originalPhTimeout := defaultPlaceholderTimeout
+		defaultPlaceholderTimeout = 5 * time.Millisecond
+		defer func() { defaultPlaceholderTimeout = originalPhTimeout }()
 
-	app, testHandler := newApplicationWithHandler(appID1, "default", "root.a")
-	app.gangSchedulingStyle = gangSchedulingStyle
-	assert.Assert(t, app.getPlaceholderTimer() == nil, "Placeholder timer should be nil on create")
-	// fake the queue assignment (needed with ask)
-	app.queue = queue
+		app, testHandler := newApplicationWithHandler(appID1, "default", "root.a")
+		app.gangSchedulingStyle = gangSchedulingStyle
+		assert.Assert(t, app.getPlaceholderTimer() == nil, "Placeholder timer should be nil on create")
+		// fake the queue assignment (needed with ask)
+		app.queue = queue
 
-	resMap := map[string]string{"memory": "100", "vcores": "10"}
-	res, err := resources.NewResourceFromConf(resMap)
-	assert.NilError(t, err, "Unexpected error when creating resource from map")
-	// add the placeholder ask to the app
-	phAsk := newAllocationAskTG("ask-1", appID1, tg1, res)
-	err = app.AddAllocationAsk(phAsk)
-	assert.NilError(t, err, "Application ask should have been added")
-	assertPlaceholderData(t, app, tg1, 1, 0, 0, res)
-	assert.Assert(t, app.IsAccepted(), "Application should be in accepted state")
+		resMap := map[string]string{"memory": "100", "vcores": "10"}
+		res, err := resources.NewResourceFromConf(resMap)
+		assert.NilError(t, err, "Unexpected error when creating resource from map")
+		// add the placeholder ask to the app
+		phAsk := newAllocationAskTG("ask-1", appID1, tg1, res)
+		err = app.AddAllocationAsk(phAsk)
+		assert.NilError(t, err, "Application ask should have been added")
+		assertPlaceholderData(t, app, tg1, 1, 0, 0, res)
+		assert.Assert(t, app.IsAccepted(), "Application should be in accepted state")
 
-	// add the placeholder to the app
-	ph1 := newPlaceholderAlloc(appID1, nodeID1, res, tg2)
-	err1 := app.AddAllocation(ph1)
-	assert.NilError(t, err1)
-	app.addPlaceholderDataWithLocking(ph1)
-	assertPlaceholderData(t, app, tg2, 1, 0, 0, res)
-	assertUserGroupResource(t, getTestUserGroup(), res)
-	assert.Assert(t, app.getPlaceholderTimer() != nil, "Placeholder timer should be initiated after the first placeholder allocation")
-	// add a second one to check the filter
-	ph2 := newPlaceholderAlloc(appID1, nodeID1, res, tg2)
-	err2 := app.AddAllocation(ph2)
-	assert.NilError(t, err2)
-	app.addPlaceholderDataWithLocking(ph2)
-	assertPlaceholderData(t, app, tg2, 2, 0, 0, res)
-	assertUserGroupResource(t, getTestUserGroup(), resources.Multiply(res, 2))
-	assert.Assert(t, app.IsAccepted(), "Application should be in accepted state")
-	err = common.WaitForCondition(10*time.Millisecond, 1*time.Second, func() bool {
-		app.RLock()
-		defer app.RUnlock()
-		return app.placeholderTimer == nil
-	})
-	assert.NilError(t, err, "Placeholder timeout cleanup did not trigger unexpectedly")
-	// pending updates immediately
-	assertPlaceholderData(t, app, tg1, 1, 1, 0, res)
-	// No changes until the removals are confirmed
-	assertPlaceholderData(t, app, tg2, 2, 0, 0, res)
+		// add the placeholder to the app
+		ph1 := newPlaceholderAlloc(appID1, nodeID1, res, tg2)
+		err1 := app.AddAllocation(ph1)
+		assert.NilError(t, err1)
+		app.addPlaceholderDataWithLocking(ph1)
+		assertPlaceholderData(t, app, tg2, 1, 0, 0, res)
+		assertUserGroupResource(t, getTestUserGroup(), res)
+		assert.Assert(t, app.getPlaceholderTimer() != nil, "Placeholder timer should be initiated after the first placeholder allocation")
+		// add a second one to check the filter
+		ph2 := newPlaceholderAlloc(appID1, nodeID1, res, tg2)
+		err2 := app.AddAllocation(ph2)
+		assert.NilError(t, err2)
+		app.addPlaceholderDataWithLocking(ph2)
+		assertPlaceholderData(t, app, tg2, 2, 0, 0, res)
+		assertUserGroupResource(t, getTestUserGroup(), resources.Multiply(res, 2))
+		assert.Assert(t, app.IsAccepted(), "Application should be in accepted state")
+		time.Sleep(defaultPlaceholderTimeout)
+		synctest.Wait()
+		assert.Assert(t, app.getPlaceholderTimer() == nil, "Placeholder timeout cleanup did not trigger unexpectedly")
+		// pending updates immediately
+		assertPlaceholderData(t, app, tg1, 1, 1, 0, res)
+		// No changes until the removals are confirmed
+		assertPlaceholderData(t, app, tg2, 2, 0, 0, res)
 
-	assert.Equal(t, app.stateMachine.Current(), expectedState, "Application did not progress into expected state")
-	log := app.GetStateLog()
-	assert.Equal(t, len(log), 2, "wrong number of app events")
-	assert.Equal(t, log[0].ApplicationState, Accepted.String())
-	assert.Equal(t, log[1].ApplicationState, expectedState)
+		assert.Equal(t, app.stateMachine.Current(), expectedState, "Application did not progress into expected state")
+		log := app.GetStateLog()
+		assert.Equal(t, len(log), 2, "wrong number of app events")
+		assert.Equal(t, log[0].ApplicationState, Accepted.String())
+		assert.Equal(t, log[1].ApplicationState, expectedState)
 
-	assertUserGroupResource(t, getTestUserGroup(), resources.Multiply(res, 2))
-	// ordering of events is based on the order in which we call the release in the application
-	// first are the allocated placeholders then the pending placeholders, always same values
-	// See the timeoutPlaceholderProcessing() function
-	expectedReleases := []int{2, 1}
-	events := testHandler.GetEvents()
-	var found int
-	idx := 0
-	for _, event := range events {
-		if allocRelease, ok := event.(*rmevent.RMReleaseAllocationEvent); ok {
-			assert.Equal(t, len(allocRelease.ReleasedAllocations), expectedReleases[idx], "wrong number of allocations released")
-			found++
-			idx++
+		assertUserGroupResource(t, getTestUserGroup(), resources.Multiply(res, 2))
+		// ordering of events is based on the order in which we call the release in the application
+		// first are the allocated placeholders then the pending placeholders, always same values
+		// See the timeoutPlaceholderProcessing() function
+		expectedReleases := []int{2, 1}
+		events := testHandler.GetEvents()
+		var found int
+		idx := 0
+		for _, event := range events {
+			if allocRelease, ok := event.(*rmevent.RMReleaseAllocationEvent); ok {
+				assert.Equal(t, len(allocRelease.ReleasedAllocations), expectedReleases[idx], "wrong number of allocations released")
+				found++
+				idx++
+			}
 		}
-	}
-	assert.Equal(t, found, 2, "release allocation or ask event not found in list")
+		assert.Equal(t, found, 2, "release allocation or ask event not found in list")
 
-	// asks are completely cleaned up
-	assert.Assert(t, resources.IsZero(app.GetPendingResource()), "pending placeholder resources should be zero")
-	// a released placeholder still holds the resource until release confirmed by the RM
-	assert.Assert(t, resources.Equals(app.GetPlaceholderResource(), resources.Multiply(res, 2)), "Unexpected placeholder resources for the app")
-	assertUserGroupResource(t, getTestUserGroup(), resources.Multiply(res, 2))
+		// asks are completely cleaned up
+		assert.Assert(t, resources.IsZero(app.GetPendingResource()), "pending placeholder resources should be zero")
+		// a released placeholder still holds the resource until release confirmed by the RM
+		assert.Assert(t, resources.Equals(app.GetPlaceholderResource(), resources.Multiply(res, 2)), "Unexpected placeholder resources for the app")
+		assertUserGroupResource(t, getTestUserGroup(), resources.Multiply(res, 2))
 
-	removed := app.RemoveAllocation(ph1.allocationKey, si.TerminationType_TIMEOUT)
-	assert.Assert(t, removed != nil, "expected allocation got nil")
-	assert.Equal(t, ph1.allocationKey, removed.allocationKey, "expected placeholder to be returned")
-	removed = app.RemoveAllocation(ph2.allocationKey, si.TerminationType_TIMEOUT)
-	assert.Assert(t, removed != nil, "expected allocation got nil")
-	assert.Equal(t, ph2.allocationKey, removed.allocationKey, "expected placeholder to be returned")
+		removed := app.RemoveAllocation(ph1.allocationKey, si.TerminationType_TIMEOUT)
+		assert.Assert(t, removed != nil, "expected allocation got nil")
+		assert.Equal(t, ph1.allocationKey, removed.allocationKey, "expected placeholder to be returned")
+		removed = app.RemoveAllocation(ph2.allocationKey, si.TerminationType_TIMEOUT)
+		assert.Assert(t, removed != nil, "expected allocation got nil")
+		assert.Equal(t, ph2.allocationKey, removed.allocationKey, "expected placeholder to be returned")
 
-	// Removals are confirmed: timeout should equal to count
-	assertPlaceholderData(t, app, tg2, 2, 2, 0, res)
+		// Removals are confirmed: timeout should equal to count
+		assertPlaceholderData(t, app, tg2, 2, 2, 0, res)
+	})
 }
 
 // A real ask that is pending when the placeholder timeout fires is not a timed out placeholder, and there might not be

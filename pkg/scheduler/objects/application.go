@@ -1392,7 +1392,8 @@ func (sa *Application) tryAllocate(headRoom *resources.Resource, allowPreemption
 	// every path that allocates returns at once, so the live slice is safe to range over;
 	// ghosts found on the way are removed once the loop is done
 	var ghosts []*Allocation
-	defer func() {
+	// the closure runs before the deferred unlock, the analysis reports it as returning with the lock held
+	defer func() { // +checklocksignore
 		for _, ghost := range ghosts {
 			sa.sortedRequests.remove(ghost)
 		}
@@ -1824,6 +1825,7 @@ func (sa *Application) checkHeadRooms(ask *Allocation, userHeadroom *resources.R
 }
 
 // isReservationExpired returns true if a reservation has been held for longer than the queue allows.
+// +checklocksread:sa.RWMutex
 func (sa *Application) isReservationExpired(ask *Allocation, reservedFor time.Duration, userHeadroom *resources.Resource) bool {
 	maxTime := sa.queue.GetReservationMaxTime()
 	if reservedFor > maxTime {

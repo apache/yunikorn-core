@@ -339,12 +339,14 @@ func callbacks() fsm.Callbacks {
 			app.executeTerminatedCallback()
 			app.cleanupAsks()
 		},
+		// +checklocks:event.Args[0].(*Application).RWMutex
 		fmt.Sprintf("enter_%s", Reviving.String()): func(_ context.Context, event *fsm.Event) {
 			app := event.Args[0].(*Application) //nolint:errcheck
 			qm := metrics.GetQueueMetrics(app.queuePath)
 			qm.IncQueueApplicationsRevived()
 			metrics.GetSchedulerMetrics().IncTotalApplicationsRevived()
 		},
+		// +checklocks:event.Args[0].(*Application).RWMutex
 		fmt.Sprintf("leave_%s", Reviving.String()): func(_ context.Context, event *fsm.Event) {
 			app := event.Args[0].(*Application) //nolint:errcheck
 			qm := metrics.GetQueueMetrics(app.queuePath)

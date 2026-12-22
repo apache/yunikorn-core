@@ -547,6 +547,7 @@ func (pc *PartitionContext) getOrReviveApplication(appID string) *objects.Applic
 
 // reviveCompletedApplication moves the most recently completed generation of appID back into the
 // active application list and re-attaches its queue.
+// +checklocks:pc.RWMutex
 func (pc *PartitionContext) reviveCompletedApplication(appID string) *objects.Application {
 	app := pc.takeCompletedApplication(appID)
 	if app == nil {
@@ -573,6 +574,7 @@ func (pc *PartitionContext) reviveCompletedApplication(appID string) *objects.Ap
 
 // takeCompletedApplication removes the latest completed generation of appID from the completed list
 // and returns it. Expired applications are past the point of no return and are left alone.
+// +checklocks:pc.RWMutex
 func (pc *PartitionContext) takeCompletedApplication(appID string) *objects.Application {
 	// completed apps are re-keyed as appID + a negative unix timestamp, so the smallest suffix is
 	// the most recent generation. Compare keys to avoid taking an application lock under this one.
@@ -605,6 +607,7 @@ func (pc *PartitionContext) takeCompletedApplication(appID string) *objects.Appl
 // All of this happens under the lock: the queue can be empty, so the cleaner could otherwise remove it before
 // the application is added. A recreated queue gets the limits from the application tags back, an existing
 // queue keeps its limits. Returns nil when no leaf queue can be resolved.
+// +checklocks:pc.RWMutex
 func (pc *PartitionContext) resolveRevivedQueue(app *objects.Application) bool {
 	queueName := app.GetQueuePath()
 	queue := pc.getQueueInternal(queueName)

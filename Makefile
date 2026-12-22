@@ -157,17 +157,17 @@ $(GOLANGCI_LINT_BIN):
 # Built from the tools module in $(VETLOCK_MOD_DIR): the analyser is a tool only dependency and
 # must not end up in the go.mod of the scheduler. Building from a module instead of using
 # "go install pkg@version" pins the whole dependency tree via its go.sum.
+# The tools module alone would not switch to the go that "go vet" runs on, so it is named here.
 $(VETLOCK_BIN): | vetlock-toolchain
 	@echo "installing vet-lock $(VETLOCK_VERSION)"
 	@mkdir -p "$(VETLOCK_PATH)"
-	@"$(GO)" build -C "$(VETLOCK_MOD_DIR)" -o "$(BASE_DIR)$(VETLOCK_BIN)" github.com/tigerquoll/vet-lock/cmd/vet-lock
+	@GOTOOLCHAIN="$$("$(GO)" env GOVERSION)" "$(GO)" build -C "$(VETLOCK_MOD_DIR)" -o "$(BASE_DIR)$(VETLOCK_BIN)" github.com/tigerquoll/vet-lock/cmd/vet-lock
 
 # Refuse to build or run the analyser with a go that is older than the tools module needs.
 # A vet tool must be built with the toolchain that runs "go vet" or the export data does not
-# match. Letting the toolchain switch happen would do exactly that: the tool would be built
-# with the newer go while "go vet" keeps running on the older one. An order only prerequisite
-# of the binary, so that the check runs before the build and before every use without making
-# the binary itself out of date.
+# match. The build above names that toolchain, so with an older go it fails instead of
+# switching: this check says why. An order only prerequisite of the binary, so that the check
+# runs before the build and before every use without making the binary itself out of date.
 vetlock-toolchain:
 	@if [ "$(VETLOCK_GO_CURRENT)" != "$(VETLOCK_GO_REQUIRED)" ] && \
 		[ "$$(printf '%s\n%s\n' "$(VETLOCK_GO_CURRENT)" "$(VETLOCK_GO_REQUIRED)" | sort -V | head -1)" = "$(VETLOCK_GO_CURRENT)" ]; then \

@@ -89,9 +89,9 @@ func TestApplicationHistoryTracking(t *testing.T) {
 	ms.mockRM.waitForAcceptedNode(t, "node-1:1234", 1000)
 	eventsDao, err = client.GetBatchEvents()
 	assert.NilError(t, err)
-	assert.Equal(t, 5, len(eventsDao.EventRecords), "number of events generated")
+	assert.Equal(t, 4, len(eventsDao.EventRecords), "number of events generated")
 	verifyNodeAddedAndQueueMaxSetEvents(t, eventsDao.EventRecords[2:])
-	events, _ = getEventsFromStream(t, false, stream, 3)
+	events, _ = getEventsFromStream(t, false, stream, 2)
 	assert.NilError(t, err)
 	verifyNodeAddedAndQueueMaxSetEvents(t, events)
 
@@ -104,8 +104,8 @@ func TestApplicationHistoryTracking(t *testing.T) {
 	ms.mockRM.waitForAcceptedApplication(t, appID1, 1000)
 	eventsDao, err = client.GetBatchEvents()
 	assert.NilError(t, err)
-	assert.Equal(t, 7, len(eventsDao.EventRecords), "number of events generated")
-	verifyAppAddedEvents(t, eventsDao.EventRecords[5:])
+	assert.Equal(t, 6, len(eventsDao.EventRecords), "number of events generated")
+	verifyAppAddedEvents(t, eventsDao.EventRecords[4:])
 	events, _ = getEventsFromStream(t, false, stream, 2)
 	assert.NilError(t, err)
 	verifyAppAddedEvents(t, events)
@@ -130,8 +130,8 @@ func TestApplicationHistoryTracking(t *testing.T) {
 	ms.mockRM.waitForAllocations(t, 1, 1000)
 	eventsDao, err = client.GetBatchEvents()
 	assert.NilError(t, err)
-	assert.Equal(t, 13, len(eventsDao.EventRecords), "number of events generated")
-	verifyAllocationAskAddedEvents(t, eventsDao.EventRecords[7:])
+	assert.Equal(t, 12, len(eventsDao.EventRecords), "number of events generated")
+	verifyAllocationAskAddedEvents(t, eventsDao.EventRecords[6:])
 	events, _ = getEventsFromStream(t, false, stream, 6)
 	verifyAllocationAskAddedEvents(t, events)
 
@@ -168,10 +168,10 @@ func TestApplicationHistoryTracking(t *testing.T) {
 	err = common.WaitForCondition(time.Millisecond*10, 5*time.Second, func() bool {
 		eventsDao, err = client.GetBatchEvents()
 		assert.NilError(t, err)
-		return len(eventsDao.EventRecords) == 18
+		return len(eventsDao.EventRecords) == 17
 	})
 	assert.NilError(t, err, "number of events generated")
-	verifyAllocationCancelledEvents(t, eventsDao.EventRecords[13:])
+	verifyAllocationCancelledEvents(t, eventsDao.EventRecords[12:])
 	events, _ = getEventsFromStream(t, false, stream, 4)
 	assert.NilError(t, err)
 	verifyAllocationCancelledEvents(t, events)
@@ -269,27 +269,20 @@ func verifyQueueEvents(t *testing.T, events []*si.EventRecord) {
 }
 
 func verifyNodeAddedAndQueueMaxSetEvents(t *testing.T, events []*si.EventRecord) {
-	assert.Equal(t, "node-1:1234", events[0].ObjectID)
-	assert.Equal(t, "schedulable: true", events[0].Message)
+	assert.Equal(t, "root", events[0].ObjectID)
+	assert.Equal(t, "", events[0].Message)
 	assert.Equal(t, "", events[0].ReferenceID)
-	assert.Equal(t, si.EventRecord_NODE, events[0].Type)
 	assert.Equal(t, si.EventRecord_SET, events[0].EventChangeType)
-	assert.Equal(t, si.EventRecord_NODE_SCHEDULABLE, events[0].EventChangeDetail)
+	assert.Equal(t, si.EventRecord_QUEUE_MAX, events[0].EventChangeDetail)
+	assert.Equal(t, int64(100000000), events[0].Resource.GetResources()["memory"].GetValue())
+	assert.Equal(t, int64(20000), events[0].Resource.GetResources()["vcore"].GetValue())
 
-	assert.Equal(t, "root", events[1].ObjectID)
-	assert.Equal(t, "", events[1].Message)
+	assert.Equal(t, "node-1:1234", events[1].ObjectID)
+	assert.Equal(t, "Node added to the scheduler, instanceType: "+objects.UnknownInstanceType, events[1].Message)
 	assert.Equal(t, "", events[1].ReferenceID)
-	assert.Equal(t, si.EventRecord_SET, events[1].EventChangeType)
-	assert.Equal(t, si.EventRecord_QUEUE_MAX, events[1].EventChangeDetail)
-	assert.Equal(t, int64(100000000), events[1].Resource.GetResources()["memory"].GetValue())
-	assert.Equal(t, int64(20000), events[1].Resource.GetResources()["vcore"].GetValue())
-
-	assert.Equal(t, "node-1:1234", events[2].ObjectID)
-	assert.Equal(t, "Node added to the scheduler, instanceType: "+objects.UnknownInstanceType, events[2].Message)
-	assert.Equal(t, "", events[2].ReferenceID)
-	assert.Equal(t, si.EventRecord_NODE, events[2].Type)
-	assert.Equal(t, si.EventRecord_ADD, events[2].EventChangeType)
-	assert.Equal(t, si.EventRecord_DETAILS_NONE, events[2].EventChangeDetail)
+	assert.Equal(t, si.EventRecord_NODE, events[1].Type)
+	assert.Equal(t, si.EventRecord_ADD, events[1].EventChangeType)
+	assert.Equal(t, si.EventRecord_DETAILS_NONE, events[1].EventChangeDetail)
 }
 
 func verifyAppAddedEvents(t *testing.T, events []*si.EventRecord) {

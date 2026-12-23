@@ -277,6 +277,10 @@ func (sa *Application) IsTerminated() bool {
 func (sa *Application) ensureRunnable() error {
 	switch {
 	case sa.IsCompleting(), sa.IsCompleted():
+		// only the partition can revive the application once DetachQueueForCompletion has run
+		if sa.queue == nil {
+			return common.ErrorAppWithoutQueue
+		}
 		// leave_state cancels the pending completion or expiry timer on the way out
 		if err := sa.HandleApplicationEvent(RunApplication); err != nil {
 			return fmt.Errorf("failed to revive application %s from state %s: %w", sa.ApplicationID, sa.CurrentState(), err)

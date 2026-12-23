@@ -4119,6 +4119,28 @@ func TestQueue_setPreemptionTime(t *testing.T) {
 	}
 }
 
+func TestQueue_setPreemptionTimeRoot(t *testing.T) {
+	maxRes := resources.NewResourceFromMap(map[string]resources.Quantity{"test": 10})
+	tests := []struct {
+		name           string
+		oldMaxResource *resources.Resource
+		oldDelay       time.Duration
+	}{
+		{"reload without old max", nil, 10 * time.Second},
+		{"delay added", maxRes, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, err := createRootQueue(map[string]string{"test": "10"})
+			assert.NilError(t, err, "failed to create basic root queue")
+			root.quotaPreemptionDelay = 10 * time.Second
+			root.allocatedResource = resources.Multiply(maxRes, 2)
+			root.setPreemptionTime(tt.oldMaxResource, tt.oldDelay)
+			assert.Assert(t, root.quotaPreemptionStartTime.IsZero(), "root quota preemption start time should not be set")
+		})
+	}
+}
+
 func TestOverrideAndResetPreemptionTime(t *testing.T) {
 	root, e := createRootQueue(nil)
 	assert.NilError(t, e, "failed to create basic root queue")

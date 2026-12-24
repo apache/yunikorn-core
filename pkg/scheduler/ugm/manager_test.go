@@ -570,6 +570,37 @@ func TestUpdateConfigClearEarlierSetLimits(t *testing.T) {
 	assert.Equal(t, len(manager.groupWildCardLimitsConfig), 0)
 }
 
+func TestRemoveWildcardWithNamedUserLimits(t *testing.T) {
+	setupUGM()
+	manager := GetUserManager()
+	user1 := security.UserGroup{User: "user1"}
+	user2 := security.UserGroup{User: "user2"}
+	limits := []configs.Limit{
+		{Users: []string{user2.User}, MaxResources: largeResource},
+		{Users: []string{"*"}, MaxResources: mediumResource},
+	}
+	root := configs.QueueConfig{
+		Name:   "root",
+		Limits: limits,
+		Queues: []configs.QueueConfig{{Name: "parent", Limits: limits}},
+	}
+	assert.NilError(t, manager.UpdateConfig(root, "root"))
+	wildcard, err := resources.NewResourceFromConf(mediumResource)
+	assert.NilError(t, err)
+	named, err := resources.NewResourceFromConf(largeResource)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, manager.Headroom(queuePathParent, TestApp1, user1), wildcard)
+	assert.DeepEqual(t, manager.Headroom(queuePathParent, TestApp2, user2), named)
+
+	// Keep the named limit at both levels and remove only the wildcard.
+	root.Limits = limits[:1]
+	root.Queues[0].Limits = limits[:1]
+	assert.NilError(t, manager.UpdateConfig(root, "root"))
+	assert.DeepEqual(t, manager.Headroom(queuePathParent, TestApp2, user2), named)
+	headroom := manager.Headroom(queuePathParent, TestApp1, user1)
+	assert.Assert(t, headroom == nil, "expected no user limit, got %v", headroom)
+}
+
 func TestUpdateConfigClearEarlierSetGroupLimits(t *testing.T) {
 	setupUGM()
 	user := security.UserGroup{User: "user1", Groups: []string{"group1"}}

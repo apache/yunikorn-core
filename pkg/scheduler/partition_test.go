@@ -5393,6 +5393,123 @@ func TestPlaceholderAllocationTracking(t *testing.T) {
 	assert.Equal(t, 0, partition.getPhAllocationCount(), "placeholder should be removed from count")
 }
 
+// newGroupLimitPartition creates a partition with one node and a group limit of 4 vcores and 1 application
+func newGroupLimitPartition(t *testing.T) *PartitionContext {
+	setupUGM()
+	conf := configs.PartitionConfig{
+		Name: "test",
+		Queues: []configs.QueueConfig{{
+			Name:      "root",
+			Parent:    true,
+			SubmitACL: "*",
+			Limits: []configs.Limit{{
+				Limit:           "group limit",
+				Groups:          []string{"group-1"},
+				MaxResources:    map[string]string{"vcore": "4"},
+				MaxApplications: 1,
+			}},
+			Queues: []configs.QueueConfig{{Name: "leaf"}},
+		}},
+	}
+	partition, err := newPartitionContext(conf, rmID, nil, false)
+	assert.NilError(t, err, "partition create failed")
+	setupNode(t, nodeID1, partition, resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10000}))
+	return partition
+}
+
+// assertNotTracked checks that the user and group have no usage, and that a new application can run
+func assertNotTracked(t *testing.T, ugi security.UserGroup) {
+	t.Helper()
+	m := ugm.GetUserManager()
+	assert.Check(t, resources.IsZero(m.GetUserResources(ugi.User)), "user usage is %s", m.GetUserResources(ugi.User))
+	assert.Check(t, resources.IsZero(m.GetGroupResources(ugi.Groups[0])), "group usage is %s", m.GetGroupResources(ugi.Groups[0]))
+	assert.Check(t, m.CanRunApp("root.leaf", appID2, ugi), "application should have been removed from the trackers")
+}
+
+func TestGroupUsagePlaceholderReleasedLast(t *testing.T) {
+	for _, realFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("realFirst=%v", realFirst), func(t *testing.T) {
+			partition := newGroupLimitPartition(t)
+			defer partition.userGroupCache.Stop()
+			res := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000})
+			ugi := security.UserGroup{User: "user-1", Groups: []string{"group-1"}}
+			app := newApplicationWithUser(appID1, "test", "root.leaf", ugi)
+			assert.NilError(t, partition.AddApplication(app))
+			release := func(key string, how si.TerminationType) {
+				partition.removeAllocation(&si.AllocationRelease{
+					ApplicationID:   appID1,
+					AllocationKey:   key,
+					TerminationType: how,
+				})
+			}
+
+			// two placeholders, one is replaced by a real allocation
+			for _, key := range []string{phID, phID2} {
+				assert.NilError(t, app.AddAllocationAsk(newAllocationAskTG(key, appID1, taskGroup, res, true)))
+				assert.Assert(t, partition.tryAllocate() != nil, "placeholder should have been allocated")
+			}
+			assert.NilError(t, app.AddAllocationAsk(newAllocationAskTG(allocKey, appID1, taskGroup, res, false)))
+			result := partition.tryPlaceholderAllocate()
+			assert.Assert(t, result != nil, "placeholder should have been replaced")
+			replaced, left := result.Request.GetRelease().GetAllocationKey(), phID
+			if replaced == left {
+				left = phID2
+			}
+			release(replaced, si.TerminationType_PLACEHOLDER_REPLACED)
+
+			if realFirst {
+				release(allocKey, si.TerminationType_STOPPED_BY_RM)
+				release(left, si.TerminationType_TIMEOUT)
+			} else {
+				release(left, si.TerminationType_TIMEOUT)
+				release(allocKey, si.TerminationType_STOPPED_BY_RM)
+			}
+			assert.Equal(t, len(app.GetAllAllocations()), 0)
+			assertNotTracked(t, ugi)
+		})
+	}
+}
+
+// TestAppTrackingLastAskRemoved checks that an application is no longer tracked when its last pending ask is
+// removed, with that ask added before or after the last real allocation is released
+func TestAppTrackingLastAskRemoved(t *testing.T) {
+	for _, askFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("askFirst=%v", askFirst), func(t *testing.T) {
+			partition := newGroupLimitPartition(t)
+			defer partition.userGroupCache.Stop()
+			res := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000})
+			ugi := security.UserGroup{User: "user-1", Groups: []string{"group-1"}}
+			app := newApplicationWithUser(appID1, "test", "root.leaf", ugi)
+			assert.NilError(t, partition.AddApplication(app))
+			release := func(key string, how si.TerminationType) {
+				partition.removeAllocation(&si.AllocationRelease{
+					ApplicationID:   appID1,
+					AllocationKey:   key,
+					TerminationType: how,
+				})
+			}
+
+			assert.NilError(t, app.AddAllocationAsk(newAllocationAskTG(phID, appID1, taskGroup, res, true)))
+			assert.Assert(t, partition.tryAllocate() != nil, "placeholder should have been allocated")
+			assert.NilError(t, app.AddAllocationAsk(newAllocationAsk(allocKey, appID1, res)))
+			assert.Assert(t, partition.tryAllocate() != nil, "ask should have been allocated")
+
+			lastAsk := newAllocationAsk("alloc-last", appID1, res)
+			if askFirst {
+				assert.NilError(t, app.AddAllocationAsk(lastAsk))
+				release(allocKey, si.TerminationType_STOPPED_BY_RM)
+			} else {
+				release(allocKey, si.TerminationType_STOPPED_BY_RM)
+				assert.NilError(t, app.AddAllocationAsk(lastAsk))
+			}
+			release(phID, si.TerminationType_TIMEOUT)
+			release(lastAsk.GetAllocationKey(), si.TerminationType_STOPPED_BY_RM)
+			assert.Assert(t, app.IsCompleting(), "application should be completing, is %s", app.CurrentState())
+			assertNotTracked(t, ugi)
+		})
+	}
+}
+
 func TestReservationTracking(t *testing.T) {
 	setupUGM()
 	partition := createQueuesNodes(t)

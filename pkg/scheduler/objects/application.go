@@ -778,6 +778,9 @@ func (sa *Application) removeAsksInternal(allocKey string, detail si.EventRecord
 			log.Log(log.SchedApplication).Warn("Application state not changed to Completing while updating ask(s)",
 				zap.String("currentState", sa.CurrentState()),
 				zap.Error(err))
+		} else if ugm.GetUserManager().GetUserTracker(sa.user.User) != nil {
+			// no allocation removal is left to drop the application from the user/group tracker
+			sa.decUserResourceUsage(resources.NewResource(), true)
 		}
 	}
 
@@ -2452,7 +2455,8 @@ func (sa *Application) removeAllocationInternal(allocationKey string, releaseTyp
 
 		// When the resource trackers are zero we should not expect anything to come in later.
 		if sa.hasZeroAllocations() {
-			removeApp = true
+			// keep tracking the app while placeholders are left
+			removeApp = resources.IsZero(sa.allocatedPlaceholder)
 			event = CompleteApplication
 			eventWarning = "Application state not changed to Completing while removing an allocation"
 		}

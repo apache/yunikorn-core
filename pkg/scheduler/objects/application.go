@@ -2429,6 +2429,10 @@ func (sa *Application) removeAllocationInternal(allocationKey string, releaseTyp
 		if resources.IsZero(sa.allocatedPlaceholder) {
 			sa.clearPlaceholderTimer()
 			sa.hasPlaceholderAlloc = false
+			// Nothing is left to track for a completing app, even with an ask pending: allocating that ask adds it back.
+			// Not when a linked real allocation replaces the placeholder: it is added next. The checks below can still
+			// remove the app in that case.
+			removeApp = sa.IsCompleting() && (releaseType != si.TerminationType_PLACEHOLDER_REPLACED || !alloc.HasRelease())
 			if (sa.IsCompleting() && sa.stateTimer == nil) || sa.IsFailing() || sa.IsResuming() || sa.hasZeroAllocations() {
 				removeApp = true
 				event = CompleteApplication

@@ -22,7 +22,7 @@ type AllocationDAOInfo struct {
 	AllocationKey    string            `json:"allocationKey"` // no omitempty, allocation key should not be empty
 	AllocationTags   map[string]string `json:"allocationTags,omitempty"`
 	RequestTime      int64             `json:"requestTime,omitempty"`     // Allocation ask's createTime if PlaceholderUsed is false, otherwise equivalent to placeholder allocation's createTime
-	AllocationTime   int64             `json:"allocationTime,omitempty"`  // Allocation's createTime
+	AllocationTime   int64             `json:"allocationTime,omitempty"`  // Allocation's bindTime, equivalent to RequestTime for a recovered allocation
 	AllocationDelay  int64             `json:"allocationDelay,omitempty"` // Difference between AllocationTime and RequestTime
 	ResourcePerAlloc map[string]int64  `json:"resource,omitempty"`
 	Priority         string            `json:"priority,omitempty"`

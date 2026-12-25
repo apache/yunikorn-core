@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -3228,6 +3229,58 @@ func NewResponseRecorderWithDeadline() *ResponseRecorderWithDeadline {
 	return &ResponseRecorderWithDeadline{
 		ResponseRecorder: httptest.NewRecorder(),
 	}
+}
+
+func TestGetAllocationDAOTimes(t *testing.T) {
+	created := time.Unix(1700000000, 0)
+	bound := created.Add(90 * time.Second)
+	res := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1})
+	newAsk := func() *objects.Allocation {
+		return objects.NewAllocationFromSI(&si.Allocation{
+			AllocationKey:    "alloc-1",
+			ApplicationID:    "app-1",
+			ResourcePerAlloc: res.ToProto(),
+			AllocationTags:   map[string]string{siCommon.CreationTime: strconv.FormatInt(created.Unix(), 10)},
+		})
+	}
+
+	// allocated by the scheduler: the delay is the time from creating the ask to binding it
+	alloc := newAsk()
+	alloc.SetBindTime(bound)
+	alloc.SetNodeID("node-1")
+	allocDAO := getAllocationDAO(alloc)
+	assert.Equal(t, allocDAO.RequestTime, created.UnixNano(), "unexpected request time")
+	assert.Equal(t, allocDAO.AllocationTime, bound.UnixNano(), "allocation time should be the bind time")
+	assert.Equal(t, allocDAO.AllocationDelay, (90 * time.Second).Nanoseconds(), "unexpected allocation delay")
+	b, err := json.Marshal(allocDAO)
+	assert.NilError(t, err, "failed to marshal allocation")
+	assert.Assert(t, strings.Contains(string(b), `"allocationDelay":90000000000`), "allocation delay missing from JSON: %s", string(b))
+
+	// replaced a placeholder: the delay starts at the placeholder creation
+	phCreated := created.Add(30 * time.Second)
+	alloc = newAsk()
+	alloc.SetPlaceholderUsed(true)
+	alloc.SetPlaceholderCreateTime(phCreated)
+	alloc.SetBindTime(bound)
+	alloc.SetNodeID("node-1")
+	allocDAO = getAllocationDAO(alloc)
+	assert.Equal(t, allocDAO.RequestTime, phCreated.UnixNano(), "request time should be the placeholder create time")
+	assert.Equal(t, allocDAO.AllocationTime, bound.UnixNano(), "allocation time should be the bind time")
+	assert.Equal(t, allocDAO.AllocationDelay, (60 * time.Second).Nanoseconds(), "unexpected allocation delay for placeholder replacement")
+
+	// recovered: already bound when created, no allocation delay
+	alloc = objects.NewAllocationFromSI(&si.Allocation{
+		AllocationKey:    "alloc-1",
+		ApplicationID:    "app-1",
+		NodeID:           "node-1",
+		ResourcePerAlloc: res.ToProto(),
+		AllocationTags:   map[string]string{siCommon.CreationTime: strconv.FormatInt(created.Unix(), 10)},
+	})
+	assert.Assert(t, alloc.IsRecovered(), "allocation should be marked as recovered")
+	allocDAO = getAllocationDAO(alloc)
+	assert.Equal(t, allocDAO.RequestTime, created.UnixNano(), "unexpected request time for recovered allocation")
+	assert.Equal(t, allocDAO.AllocationTime, created.UnixNano(), "allocation time should be the request time for recovered allocation")
+	assert.Equal(t, allocDAO.AllocationDelay, int64(0), "recovered allocation should have no allocation delay")
 }
 
 func newAlloc(allocationKey string, appID string, nodeID string, resAlloc *resources.Resource) *objects.Allocation {

@@ -466,6 +466,13 @@ func TestNewAllocFromSI(t *testing.T) {
 	alloc = NewAllocationFromSI(allocSI)
 	assert.Assert(t, !alloc.IsAllowPreemptSelf(), "alloc should not have allow-preempt-self set")
 	assert.Assert(t, !alloc.IsAllowPreemptOther(), "alloc should not have allow-preempt-other set")
+	assert.Assert(t, alloc.IsRecovered(), "alloc with a node should be recovered")
+
+	allocSI.NodeID = ""
+	alloc = NewAllocationFromSI(allocSI)
+	assert.Assert(t, !alloc.IsRecovered(), "alloc without a node should not be recovered")
+	alloc.SetNodeID("node-1")
+	assert.Assert(t, !alloc.IsRecovered(), "alloc bound after creation should not be recovered")
 }
 
 func TestNewForeignAllocFromSI(t *testing.T) {

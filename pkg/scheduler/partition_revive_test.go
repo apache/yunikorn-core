@@ -19,17 +19,39 @@
 package scheduler
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"gotest.tools/v3/assert"
 
 	"github.com/apache/yunikorn-core/pkg/common"
 	"github.com/apache/yunikorn-core/pkg/common/resources"
+	"github.com/apache/yunikorn-core/pkg/log"
 	"github.com/apache/yunikorn-core/pkg/metrics"
 	"github.com/apache/yunikorn-core/pkg/scheduler/objects"
 	siCommon "github.com/apache/yunikorn-scheduler-interface/lib/go/common"
 )
+
+// onLogMessage holds the function called for each message logged by this package's tests.
+var onLogMessage atomic.Pointer[func(message string)]
+
+// The logger can only be set before its first use.
+func init() {
+	config := zap.NewDevelopmentConfig()
+	logger, err := config.Build(zap.Hooks(func(entry zapcore.Entry) error {
+		if hook := onLogMessage.Load(); hook != nil {
+			(*hook)(entry.Message)
+		}
+		return nil
+	}))
+	if err != nil {
+		panic(err)
+	}
+	log.InitializeLogger(logger, &config)
+}
 
 // completedPartitionApp adds an application and drives it through moveTerminatedApp, so it is off
 // pc.applications and has no queue attached, exactly as enter_Completed leaves it.
@@ -161,6 +183,61 @@ func TestUpdateAllocationRestoresQueueForUnqueuedApp(t *testing.T) {
 	assert.Assert(t, app.GetQueue() != nil, "queue should be re-attached")
 	assert.Equal(t, app.CurrentState(), objects.Running.String())
 	assert.Assert(t, resources.Equals(app.GetQueue().GetPendingResource(), res), "queue must track the new ask")
+}
+
+// The app completes after UpdateAllocation looked it up, and moveTerminatedApp detaches its queue before the work
+// is added. The message logged between the two steps is used to complete the app at exactly that point.
+func TestUpdateAllocationAppCompletesAfterLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		nodeID  string
+		message string
+	}{
+		{"new request", "", "handling new request"},
+		{"existing allocation", nodeID1, "handling existing allocation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupUGM()
+			partition, err := newBasePartition()
+			assert.NilError(t, err, "partition create failed")
+			defer partition.userGroupCache.Stop()
+			res := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 5, "vcores": 5})
+			assert.NilError(t, partition.AddNode(newNodeMaxResource(nodeID1, res)), "add node failed")
+			app := newApplication(appID1, "default", defQueue)
+			assert.NilError(t, partition.AddApplication(app), "add application failed")
+
+			completed := false
+			complete := func(message string) {
+				if message != tc.message || completed {
+					return
+				}
+				completed = true
+				app.SetState(objects.Completed.String())
+				partition.moveTerminatedApp(appID1)
+				assert.Check(t, app.GetQueue() == nil, "app should have lost its queue")
+			}
+			onLogMessage.Store(&complete)
+			defer onLogMessage.Store(nil)
+
+			askCreated, allocCreated, err := partition.UpdateAllocation(newAllocation("late-work", appID1, tc.nodeID, res))
+			assert.Assert(t, completed, "app should have completed after the lookup")
+			assert.NilError(t, err, "late work should revive the application")
+			assert.Equal(t, askCreated, tc.nodeID == "")
+			assert.Equal(t, allocCreated, tc.nodeID != "")
+
+			assert.Assert(t, partition.getApplication(appID1) == app, "app should be back on the active list")
+			assert.Equal(t, len(partition.GetCompletedApplications()), 0, "app should be off the completed list")
+			assert.Equal(t, app.CurrentState(), objects.Running.String())
+			queue := app.GetQueue()
+			assert.Assert(t, queue != nil, "queue should be re-attached")
+			assert.Assert(t, queue.GetApplication(appID1) == app, "app should be back in the queue")
+			usage := queue.GetPendingResource()
+			if tc.nodeID != "" {
+				usage = queue.GetAllocatedResource()
+			}
+			assert.Assert(t, resources.Equals(usage, res), "queue must track the late work")
+		})
+	}
 }
 
 func TestUpdateAllocationUnknownAppStillFails(t *testing.T) {

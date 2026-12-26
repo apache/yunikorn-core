@@ -161,6 +161,42 @@ func TestAddPathsRejectTerminalApps(t *testing.T) {
 	}
 }
 
+// A completed application that already lost its queue has nothing to charge new work to. All add paths must
+// refuse the work before the application leaves Completed.
+func TestAddPathsRejectCompletedAppWithoutQueue(t *testing.T) {
+	res := resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 5})
+	for _, tc := range []struct {
+		name string
+		add  func(app *Application) error
+	}{
+		{"new ask", func(app *Application) error {
+			return app.AddAllocationAsk(newAllocationAsk("late-ask", appID1, res))
+		}},
+		{"recovered ask", func(app *Application) error {
+			return app.RecoverAllocationAsk(newAllocation(appID1, nodeID1, res))
+		}},
+		{"allocation", func(app *Application) error {
+			return app.AddAllocation(newAllocation(appID1, nodeID1, res))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupUGM()
+			app := completedApp(t, "rm-detach")
+			_, ok := app.DetachQueueForCompletion()
+			assert.Assert(t, ok, "completed app should be detachable")
+
+			assert.ErrorContains(t, tc.add(app), "no longer has a queue")
+			assert.Equal(t, app.CurrentState(), Completed.String(), "state must be unchanged")
+			assert.Equal(t, len(app.GetAllRequests()), 0, "work must not be tracked")
+			assert.Assert(t, resources.IsZero(app.GetPendingResource()), "nothing should be pending")
+			assert.Assert(t, resources.IsZero(app.GetAllocatedResource()), "nothing should be allocated")
+			app.RLock()
+			defer app.RUnlock()
+			assert.Assert(t, app.stateTimer != nil, "expiry timer must keep running")
+		})
+	}
+}
+
 // The completed gauges come back down on revival and the revived gauge unwinds when the application
 // completes again. The monotonic queue_app_total counter is deliberately left alone.
 func TestReviveMetricsBalance(t *testing.T) {

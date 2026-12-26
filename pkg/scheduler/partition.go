@@ -1386,7 +1386,14 @@ func (pc *PartitionContext) UpdateAllocation(alloc *objects.Allocation) (bool, b
 				zap.String("appID", applicationID),
 				zap.String("allocationKey", allocationKey))
 
-			if err := app.AddAllocationAsk(alloc); err != nil {
+			err := app.AddAllocationAsk(alloc)
+			if errors.Is(err, common.ErrorAppWithoutQueue) {
+				// completed since the lookup: a new lookup revives the application
+				if app = pc.getOrReviveApplication(applicationID); app != nil {
+					err = app.AddAllocationAsk(alloc)
+				}
+			}
+			if err != nil {
 				log.Log(log.SchedPartition).Info("failed to add request",
 					zap.String("partitionName", pc.Name),
 					zap.String("appID", applicationID),
@@ -1409,7 +1416,14 @@ func (pc *PartitionContext) UpdateAllocation(alloc *objects.Allocation) (bool, b
 			zap.String("allocationKey", allocationKey))
 
 		// pins the application in a runnable state before anything is charged to it
-		if err := app.RecoverAllocationAsk(alloc); err != nil {
+		err := app.RecoverAllocationAsk(alloc)
+		if errors.Is(err, common.ErrorAppWithoutQueue) {
+			// completed since the lookup: a new lookup revives the application
+			if app = pc.getOrReviveApplication(applicationID); app != nil {
+				err = app.RecoverAllocationAsk(alloc)
+			}
+		}
+		if err != nil {
 			metrics.GetSchedulerMetrics().IncSchedulingError()
 			return false, false, err
 		}

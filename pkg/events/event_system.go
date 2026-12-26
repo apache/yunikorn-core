@@ -332,36 +332,28 @@ func isTrackingEnabled() bool {
 // getRequestCapacity returns the size of an intermediate storage from the configuration, using the
 // configs.DefaultEventRequestCapacity if 0 or not defined, capped at configs.MaxEventCapacity.
 func getRequestCapacity() uint64 {
-	capacity := common.GetConfigurationUint(configs.GetConfigMap(), configs.CMEventRequestCapacity, configs.DefaultEventRequestCapacity)
-	if capacity == 0 {
-		log.Log(log.Events).Warn("Request capacity is set to 0, using default",
-			zap.String("property", configs.CMEventRequestCapacity),
-			zap.Uint64("default", configs.DefaultEventRequestCapacity))
-		return configs.DefaultEventRequestCapacity
-	}
-	if capacity > configs.MaxEventCapacity {
-		log.Log(log.Events).Warn("Request capacity is above the maximum, using maximum",
-			zap.String("property", configs.CMEventRequestCapacity),
-			zap.Uint64("configured", capacity),
-			zap.Uint64("maximum", configs.MaxEventCapacity))
-		return configs.MaxEventCapacity
-	}
-	return capacity
+	return getCapacity(configs.GetConfigMap(), configs.CMEventRequestCapacity, configs.DefaultEventRequestCapacity)
 }
 
 // getRingBufferCapacity returns the ring buffer capacity from the configuration, using the
 // configs.DefaultEventRingBufferCapacity if 0 or not defined, capped at configs.MaxEventCapacity.
 func getRingBufferCapacity() uint64 {
-	capacity := common.GetConfigurationUint(configs.GetConfigMap(), configs.CMEventRingBufferCapacity, configs.DefaultEventRingBufferCapacity)
+	return getCapacity(configs.GetConfigMap(), configs.CMEventRingBufferCapacity, configs.DefaultEventRingBufferCapacity)
+}
+
+// getCapacity returns the capacity set for key in configMap, using defaultValue if 0 or not defined,
+// capped at configs.MaxEventCapacity.
+func getCapacity(configMap map[string]string, key string, defaultValue uint64) uint64 {
+	capacity := common.GetConfigurationUint(configMap, key, defaultValue)
 	if capacity == 0 {
-		log.Log(log.Events).Warn("Ring buffer capacity is set to 0, using default",
-			zap.String("property", configs.CMEventRingBufferCapacity),
-			zap.Uint64("default", configs.DefaultEventRingBufferCapacity))
-		return configs.DefaultEventRingBufferCapacity
+		log.Log(log.Events).Warn("Event capacity is set to 0, using default",
+			zap.String("property", key),
+			zap.Uint64("default", defaultValue))
+		return defaultValue
 	}
 	if capacity > configs.MaxEventCapacity {
-		log.Log(log.Events).Warn("Ring buffer capacity is above the maximum, using maximum",
-			zap.String("property", configs.CMEventRingBufferCapacity),
+		log.Log(log.Events).Warn("Event capacity is above the maximum, using maximum",
+			zap.String("property", key),
 			zap.Uint64("configured", capacity),
 			zap.Uint64("maximum", configs.MaxEventCapacity))
 		return configs.MaxEventCapacity

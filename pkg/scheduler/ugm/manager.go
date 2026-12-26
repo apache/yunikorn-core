@@ -422,11 +422,10 @@ func (m *Manager) clearEarlierSetUserWildCardLimits(newUserWildCardLimits map[st
 		_, currentQPExists := m.userLimits[queuePath]
 		_, newQPExists := newUserLimits[queuePath]
 
-		// Does queue path exist? In case wild limit does not exist, reset limit settings and useWildCard flag for all those users
-		if newLimitConfig, ok := newUserWildCardLimits[queuePath]; !ok && (!currentQPExists || !newQPExists) {
+		// A named limit for one user must not prevent clearing the wildcard for other users.
+		if newLimitConfig, ok := newUserWildCardLimits[queuePath]; !ok {
 			for _, ut := range m.userTrackers {
-				_, exists := m.userLimits[queuePath][ut.userName]
-				if _, ok = newUserLimits[queuePath][ut.userName]; !ok || !exists {
+				if _, named := newUserLimits[queuePath][ut.userName]; !named {
 					log.Log(log.SchedUGM).Debug("Need to clear earlier set configs for user because wild card limit has been applied earlier",
 						zap.String("user", ut.userName),
 						zap.String("queue path", queuePath))

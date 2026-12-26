@@ -108,22 +108,10 @@ type appSortKey struct {
 	submissionTime time.Time
 }
 
-func sortApplications(apps map[string]*Application, sortType policies.SortPolicy, considerPriority bool, globalResource *resources.Resource) []*Application {
-	sortingStart := time.Now()
-	sortedApps := sortFilteredApplications(filterOnPendingResources(apps), sortType, considerPriority, globalResource)
-	metrics.GetSchedulerMetrics().ObserveAppSortingLatency(sortingStart)
-	return sortedApps
-}
-
-// sortFilteredApplications reads each app once into a key and sorts the keys, so a comparison never
-// locks an app. Each policy also compares submission time and ends on the application ID, so tied
-// applications do not keep the random order of the map they came from.
-func sortFilteredApplications(apps []*Application, sortType policies.SortPolicy, considerPriority bool, globalResource *resources.Resource) []*Application {
-	fair := sortType == policies.FairSortPolicy
-	keys := make([]appSortKey, 0, len(apps))
-	for _, app := range apps {
-		keys = append(keys, app.sortKey(globalResource, fair))
-	}
+// sortApplications sorts the keys with the policy and returns the applications in order. Each policy
+// also compares submission time and ends on the application ID, so tied applications do not keep
+// the random order of the set they came from.
+func sortApplications(keys []appSortKey, sortType policies.SortPolicy, considerPriority bool) []*Application {
 	switch {
 	case sortType == policies.FairSortPolicy && considerPriority:
 		sortApplicationsByPriorityAndFairness(keys)
@@ -193,15 +181,4 @@ func sortApplicationsByPriorityAndSubmissionTime(keys []appSortKey) {
 		}
 		return cmp.Compare(l.app.ApplicationID, r.app.ApplicationID)
 	})
-}
-
-func filterOnPendingResources(apps map[string]*Application) []*Application {
-	filteredApps := make([]*Application, 0)
-	for _, app := range apps {
-		// Only look at app when pending-res > 0
-		if resources.StrictlyGreaterThanZero(app.GetPendingResource()) {
-			filteredApps = append(filteredApps, app)
-		}
-	}
-	return filteredApps
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/apache/yunikorn-core/pkg/common/configs"
 	"github.com/apache/yunikorn-core/pkg/common/resources"
 	"github.com/apache/yunikorn-core/pkg/common/security"
+	"github.com/apache/yunikorn-core/pkg/webservice/dao"
 )
 
 const (
@@ -589,6 +590,46 @@ func TestUpdateConfigClearEarlierSetGroupLimits(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 	headroom := manager.Headroom(cQueue, TestApp1, user)
 	assert.Equal(t, headroom.FitInMaxUndef(usage), false)
+}
+
+func TestRemoveGroupLimitPreservesSiblingUsage(t *testing.T) {
+	setupUGM()
+	manager := GetUserManager()
+	user := security.UserGroup{User: "user1", Groups: []string{"group1"}}
+	limits := []configs.Limit{createLimit(nil, user.Groups, largeResource, 2)}
+	root := configs.QueueConfig{
+		Name:   "root",
+		Limits: limits,
+		Queues: []configs.QueueConfig{{
+			Name:   "parent",
+			Limits: limits,
+			Queues: []configs.QueueConfig{
+				{Name: "child1", Limits: limits},
+				{Name: "child2", Limits: limits},
+			},
+		}},
+	}
+	assert.NilError(t, manager.UpdateConfig(root, "root"))
+	usage, err := resources.NewResourceFromConf(mediumResource)
+	assert.NilError(t, err)
+	manager.IncreaseTrackedResource(queuePath1, TestApp1, usage, user)
+	manager.IncreaseTrackedResource(queuePath2, TestApp2, usage, user)
+	assert.DeepEqual(t, manager.GetGroupResources("group1"), resources.Multiply(usage, 2))
+
+	// Removing child1's limit must leave child2's usage at both parent and root.
+	root.Queues[0].Queues[0].Limits = nil
+	assert.NilError(t, manager.UpdateConfig(root, "root"))
+	assert.DeepEqual(t, manager.Headroom(queuePath1, TestApp3, user), usage)
+	info := manager.GetGroupTracker("group1").GetResourceUsageDAOInfo()
+	assert.DeepEqual(t, info.Applications, []string{TestApp2})
+	assert.Equal(t, len(info.Queues.Children), 1)
+	for _, queue := range []*dao.ResourceUsageDAOInfo{info.Queues, info.Queues.Children[0]} {
+		assert.DeepEqual(t, queue.ResourceUsage, usage.DAOMap())
+		assert.DeepEqual(t, queue.RunningApplications, []string{TestApp2})
+	}
+
+	manager.DecreaseTrackedResource(queuePath2, TestApp2, usage, user, true)
+	assert.Assert(t, resources.IsZero(manager.GetGroupResources("group1")))
 }
 
 func TestSetMaxLimitsForRemovedUsers(t *testing.T) {

@@ -778,6 +778,9 @@ func (sa *Application) removeAsksInternal(allocKey string, detail si.EventRecord
 			log.Log(log.SchedApplication).Warn("Application state not changed to Completing while updating ask(s)",
 				zap.String("currentState", sa.CurrentState()),
 				zap.Error(err))
+		} else if ugm.GetUserManager().GetUserTracker(sa.user.User) != nil {
+			// no allocation removal is left to drop the application from the user/group tracker
+			sa.decUserResourceUsage(resources.NewResource(), true)
 		}
 	}
 
@@ -2426,6 +2429,10 @@ func (sa *Application) removeAllocationInternal(allocationKey string, releaseTyp
 		if resources.IsZero(sa.allocatedPlaceholder) {
 			sa.clearPlaceholderTimer()
 			sa.hasPlaceholderAlloc = false
+			// Nothing is left to track for a completing app, even with an ask pending: allocating that ask adds it back.
+			// Not when a linked real allocation replaces the placeholder: it is added next. The checks below can still
+			// remove the app in that case.
+			removeApp = sa.IsCompleting() && (releaseType != si.TerminationType_PLACEHOLDER_REPLACED || !alloc.HasRelease())
 			if (sa.IsCompleting() && sa.stateTimer == nil) || sa.IsFailing() || sa.IsResuming() || sa.hasZeroAllocations() {
 				removeApp = true
 				event = CompleteApplication
@@ -2452,7 +2459,8 @@ func (sa *Application) removeAllocationInternal(allocationKey string, releaseTyp
 
 		// When the resource trackers are zero we should not expect anything to come in later.
 		if sa.hasZeroAllocations() {
-			removeApp = true
+			// keep tracking the app while placeholders are left
+			removeApp = resources.IsZero(sa.allocatedPlaceholder)
 			event = CompleteApplication
 			eventWarning = "Application state not changed to Completing while removing an allocation"
 		}

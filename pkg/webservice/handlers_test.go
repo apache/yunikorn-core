@@ -2564,10 +2564,8 @@ func TestGetStream_StreamClosedByProducer(t *testing.T) {
 }
 
 func TestGetStream_NotFlusherImpl(t *testing.T) {
-	var req *http.Request
-	req, err := http.NewRequest("GET", "/ws/v1/events/stream", strings.NewReader(""))
-	assert.NilError(t, err)
-	req.RemoteAddr = "10.0.0.1:9889"
+	ev, req := initEventsAndCreateRequest(t)
+	defer ev.Stop()
 	resp := &MockResponseWriter{}
 
 	getStream(resp, req)

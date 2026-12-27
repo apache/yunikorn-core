@@ -279,11 +279,14 @@ func TestCheckPreemptionQueueGuaranteesWithNoGuaranteedResources(t *testing.T) {
 		expected         bool
 		parentGuaranteed map[string]string
 		childGuaranteed  map[string]string
+		expectedLog      []string
 	}{
-		{"NoGuaranteed", false, map[string]string{}, map[string]string{}},
-		{"ParentGuaranteed", true, map[string]string{"first": "10"}, map[string]string{}},
-		{"ChildGuaranteed", true, map[string]string{}, map[string]string{"first": "5"}},
-		{"BothGuaranteed", true, map[string]string{"first": "10"}, map[string]string{"first": "5"}},
+		{"NoGuaranteed", false, map[string]string{}, map[string]string{}, []string{common.PreemptionDoesNotGuarantee}},
+		// Parent is already at its guaranteed quota (10/10) and child2 has no guaranteed quota of its own,
+		// so shared ancestor exemption does not apply and child1's allocations cannot be preempted.
+		{"ParentGuaranteed", false, map[string]string{"first": "10"}, map[string]string{}, []string{}},
+		{"ChildGuaranteed", true, map[string]string{}, map[string]string{"first": "5"}, []string{}},
+		{"BothGuaranteed", true, map[string]string{"first": "10"}, map[string]string{"first": "5"}, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.testName, func(t *testing.T) {
@@ -313,14 +316,12 @@ func TestCheckPreemptionQueueGuaranteesWithNoGuaranteedResources(t *testing.T) {
 			preemptor := NewPreemptor(app2, headRoom, 30*time.Second, ask3, iterator(), false)
 			result, ok := preemptor.TryPreemption()
 			assert.Equal(t, tt.expected, ok, "unexpected resultType")
-			if tt.expected {
-				assert.Equal(t, result != nil, true, "unexpected resultType")
-				assert.Equal(t, len(ask3.GetAllocationLog()), 0)
-			} else {
-				assert.Equal(t, result == nil, true, "unexpected resultType")
-				assert.Equal(t, len(ask3.GetAllocationLog()), 1)
-				assertAllocationLog(t, ask3, []string{common.PreemptionDoesNotGuarantee})
+			assert.Equal(t, tt.expected, result != nil, "unexpected resultType")
+			gotLogs := make([]string, 0, len(ask3.GetAllocationLog()))
+			for _, entry := range ask3.GetAllocationLog() {
+				gotLogs = append(gotLogs, entry.Message)
 			}
+			assert.DeepEqual(t, tt.expectedLog, gotLogs)
 		})
 	}
 }
@@ -4247,4 +4248,84 @@ func TestTryPreemption_AskQueueAlreadyAboveGuaranteed(t *testing.T) {
 	assert.Check(t, !victimAlloc.IsPreempted(), "victim-1 should not be preempted")
 	assert.Check(t, !existingAlloc.IsPreempted(), "existing-1 should not be preempted")
 	assertAllocationLog(t, ask, []string{common.PreemptionDoesNotGuarantee})
+}
+
+func TestTryPreemption_VictimQueueGuaranteedFloorViolation_AdditionalVictims(t *testing.T) {
+	testCases := []struct {
+		name                 string
+		victimResources      []map[string]resources.Quantity
+		expectedPreemptOk    bool
+		expectedPreemptedKey string
+	}{
+		{
+			name: "all candidate victims exceed preemptable quota",
+			victimResources: []map[string]resources.Quantity{
+				{"first": 6},
+				{"first": 6},
+			},
+			expectedPreemptOk:    false,
+			expectedPreemptedKey: "",
+		},
+		{
+			name: "oversized victims skipped to select smaller fitting victim",
+			victimResources: []map[string]resources.Quantity{
+				{"first": 6},
+				{"first": 4},
+				{"first": 2},
+			},
+			expectedPreemptOk:    true,
+			expectedPreemptedKey: "alloc-3",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			appQueueMapping := NewAppQueueMapping()
+			// node1 has 20 physical capacity (8 free after child1 uses 12), so node1 physically fits the 4-unit ask
+			// without node victims; preemption is triggered by parent queue headroom (Max = 14, used = 12, headroom = 2 < 4).
+			node1 := newNode(nodeID1, map[string]resources.Quantity{"first": 20})
+			iterator := getNodeIteratorFn(node1)
+			rootQ, err := createRootQueue(map[string]string{"first": "20"})
+			assert.NilError(t, err)
+			parentQ, err := createManagedQueueGuaranteed(rootQ, "parent", true, map[string]string{"first": "14"}, nil, appQueueMapping)
+			assert.NilError(t, err)
+			// child1 Guaranteed = 10, child2 Guaranteed = 4 (10 + 4 = 14 == parent Max)
+			childQ1, err := createManagedQueueGuaranteed(parentQ, "child1", false, map[string]string{"first": "14"}, map[string]string{"first": "10"}, appQueueMapping)
+			assert.NilError(t, err)
+			childQ2, err := createManagedQueueGuaranteed(parentQ, "child2", false, map[string]string{"first": "14"}, map[string]string{"first": "4"}, appQueueMapping)
+			assert.NilError(t, err)
+
+			app1 := newApplication(appID1, "default", "root.parent.child1")
+			app1.SetQueue(childQ1)
+			childQ1.AddApplication(app1)
+			appQueueMapping.AddAppQueueMapping(app1.ApplicationID, childQ1)
+
+			allocs := make([]*Allocation, 0, len(tc.victimResources))
+			for i, resMap := range tc.victimResources {
+				key := fmt.Sprintf("alloc-%d", i+1)
+				res := resources.NewResourceFromMap(resMap)
+				ask := newAllocationAsk(key, appID1, res)
+				ask.createTime = time.Now().Add(-time.Duration(i+1) * time.Hour)
+				assert.NilError(t, app1.AddAllocationAsk(ask))
+				alloc := newAllocationWithKey(key, appID1, nodeID1, res)
+				alloc.createTime = ask.createTime
+				assert.NilError(t, app1.AddAllocation(alloc))
+				assert.Check(t, node1.TryAddAllocation(alloc), "node1 alloc failed")
+				assert.NilError(t, childQ1.TryIncAllocatedResource(res))
+				allocs = append(allocs, alloc)
+			}
+
+			app2, preemptorAsk, err := creatApp2(childQ2, map[string]resources.Quantity{"first": 4}, "preemptor", appQueueMapping)
+			assert.NilError(t, err)
+			headRoom := childQ2.getHeadRoom()
+
+			preemptor := NewPreemptor(app2, headRoom, 30*time.Second, preemptorAsk, iterator(), false)
+			result, ok := preemptor.TryPreemption()
+			assert.Equal(t, tc.expectedPreemptOk, ok)
+			assert.Equal(t, tc.expectedPreemptOk, result != nil)
+			for _, alloc := range allocs {
+				assert.Equal(t, alloc.GetAllocationKey() == tc.expectedPreemptedKey, alloc.IsPreempted())
+			}
+		})
+	}
 }

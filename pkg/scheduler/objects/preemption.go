@@ -466,27 +466,15 @@ func (p *Preemptor) calculateAdditionalVictims(nodeVictims []*Allocation) ([]*Al
 
 	// evaluate each potential victim in turn, stopping once sufficient resources have been freed
 	victims := make([]*Allocation, 0)
+	askResource := p.ask.GetAllocatedResource()
 	for _, victim := range potentialVictims {
-		// check to see if removing this task will keep queue above guaranteed amount; if not, skip to the next one
-		if qv, ok := p.queueByAlloc[victim.GetAllocationKey()]; ok {
-			if queueSnapshot, ok2 := allocationsByQueueSnap[qv.QueuePath]; ok2 {
-				remaining := queueSnapshot.GetRemainingGuaranteedResource()
-				queueSnapshot.RemoveAllocation(victim.GetAllocatedResource())
-
-				// Did removing this allocation still keep the victim queue over-allocated?
-				// At times, over-allocation happens because of resource types in usage but not defined as guaranteed.
-				// So, as an additional check, res types used by ask should be either -ve or zero in victim queue remaining guaranteed resource to confirm
-				// some relevant useful victim is there.
-				preemptableResource := queueSnapshot.GetPreemptableResource()
-				if resources.StrictlyGreaterThanOrEquals(preemptableResource, resources.Zero) &&
-					(remaining == nil || isVictimQueueOverGuaranteed(p.ask.GetAllocatedResource(), remaining)) {
-					victims = append(victims, victim)
-				} else {
-					// removing this allocation would have reduced queue below guaranteed limits, put it back
-					queueSnapshot.AddAllocation(victim.GetAllocatedResource())
-				}
-			}
+		// check to see if removing this task will keep queue above guaranteed amount and help the ask; if not, skip to the next one
+		queueSnapshot, canPreempt := p.canPreemptVictim(allocationsByQueueSnap, victim, askResource)
+		if !canPreempt {
+			continue
 		}
+		queueSnapshot.RemoveAllocation(victim.GetAllocatedResource())
+		victims = append(victims, victim)
 	}
 
 	// At last, did the ask queue usage under or equals guaranteed quota after finding the additional victims?

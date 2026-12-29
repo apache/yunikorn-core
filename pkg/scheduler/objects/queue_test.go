@@ -494,6 +494,37 @@ func TestPendingResourceIsCopy(t *testing.T) {
 	assert.Equal(t, resources.Quantity(10), leaf.pending.Resources["vcore"], "sortKey pending aliases the queue")
 }
 
+// sortKey reads the sort inputs from the queue: the fair max builds on the fair max of the parent, the
+// priority follows the priority policy, and the resources are copies (pending is checked in TestPendingResourceIsCopy)
+func TestQueueSortKey(t *testing.T) {
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "queue create failed")
+	leaf, err := createManagedQueue(root, "leaf", false, map[string]string{"first": "40"})
+	assert.NilError(t, err, "failed to create leaf queue")
+	leaf.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
+	leaf.guaranteedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 20})
+	leaf.pending = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+	leaf.currentPriority = 1
+	leaf.priorityPolicy = policies.FencePriorityPolicy
+	leaf.priorityOffset = 2
+	leaf.lastAllocationTime = time.Now().Add(-time.Hour)
+
+	parentFairMax := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 100, "second": 100})
+	key := leaf.sortKey(parentFairMax)
+	assert.Equal(t, leaf, key.queue, "wrong queue")
+	assert.Assert(t, resources.Equals(resources.NewResourceFromMap(map[string]resources.Quantity{"first": 40, "second": 100}), key.fairMax), "queue max not merged into the parent fair max")
+	assert.Equal(t, int32(2), key.priority, "fence priority policy not applied")
+	assert.Assert(t, resources.Equals(leaf.allocatedResource, key.allocated), "wrong allocated")
+	assert.Assert(t, resources.Equals(leaf.guaranteedResource, key.guaranteed), "wrong guaranteed")
+	assert.Assert(t, resources.Equals(leaf.pending, key.pending), "wrong pending")
+	assert.Equal(t, leaf.lastAllocationTime, key.lastAllocation, "wrong last allocation time")
+
+	key.allocated.Resources["first"] = 99
+	key.guaranteed.Resources["first"] = 99
+	assert.Equal(t, resources.Quantity(10), leaf.allocatedResource.Resources["first"], "sortKey allocated aliases the queue")
+	assert.Equal(t, resources.Quantity(20), leaf.guaranteedResource.Resources["first"], "sortKey guaranteed aliases the queue")
+}
+
 func TestPendingCalc(t *testing.T) {
 	// Reset existing metric storage; otherwise this unit test would get metrics populated by other UTs.
 	// In long run, to make the metrics code more testable, we should pass instantiable Metrics obj to Queue

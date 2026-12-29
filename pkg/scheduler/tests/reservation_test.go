@@ -77,6 +77,7 @@ partitions:
     preemption:
       enabled: false
 `
+	// a max time below the reservation delay lets one ask reserve every node in turn
 	reservationMaxTimeConfig = `
 partitions:
   - name: default
@@ -86,7 +87,7 @@ partitions:
         queues:
           - name: leaf-1
             properties:
-              reservation.max.time: 500ms
+              reservation.max.time: 2s
     preemption:
       enabled: false
 `

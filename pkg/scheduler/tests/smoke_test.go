@@ -1633,8 +1633,8 @@ partitions:
 	assert.Equal(t, int(root.GetAllocatedResource().Resources[siCommon.Memory]), 0, "root allocated memory incorrect")
 	assert.Equal(t, int(app.GetAllocatedResource().Resources[siCommon.Memory]), 0, "app allocated memory incorrect")
 
-	// Check app to Completing status
-	assert.Equal(t, app01.CurrentState(), objects.Completing.String())
+	// the completing timeout is short, the app can be completed already
+	assert.Assert(t, app01.IsCompleting() || app01.IsCompleted(), "unexpected state: %s", app01.CurrentState())
 	// the app changes from completing state to completed state
 	err = common.WaitForCondition(1*time.Millisecond, time.Millisecond*200, app.IsCompleted)
 	assert.NilError(t, err, "App should be in Completed state")

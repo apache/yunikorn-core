@@ -63,7 +63,7 @@ func loggingHandler(inner http.Handler, name string) http.HandlerFunc {
 	}
 }
 
-// webAppPort is the port the web app listens on.
+// webAppPort is a variable so that tests can use another port.
 var webAppPort = 9080
 
 // SetWebAppPort should be used for testing only.
@@ -71,7 +71,7 @@ func SetWebAppPort(port int) {
 	webAppPort = port
 }
 
-// StartWebApp starts the web app on the default port.
+// StartWebApp starts the web app on webAppPort.
 func (m *WebService) StartWebApp() {
 	router := newRouter()
 	m.httpServer = &http.Server{

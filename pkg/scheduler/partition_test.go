@@ -6555,17 +6555,3 @@ func TestPartitionStates(t *testing.T) {
 		t.Errorf("partition is not marked running: %v", err)
 	}
 }
-
-// waitForReleaseEvents waits for count release events, quota preemption sends them from its own goroutine
-func waitForReleaseEvents(t *testing.T, handler *rmproxy.MockedRMProxy, count int) {
-	err := common.WaitForCondition(10*time.Millisecond, 5*time.Second, func() bool {
-		sent := 0
-		for _, event := range handler.GetEvents() {
-			if _, ok := event.(*rmevent.RMReleaseAllocationEvent); ok {
-				sent++
-			}
-		}
-		return sent >= count
-	})
-	assert.NilError(t, err, "release events not sent")
-}

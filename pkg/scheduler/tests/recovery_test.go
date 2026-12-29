@@ -75,7 +75,7 @@ func TestSchedulerRecovery(t *testing.T) {
 
 	// Wait pending resource of queue a and scheduler queue
 	// Both pending memory = 10 * 2 = 20;
-	waitForQueuesPendingResource(t, []*objects.Queue{queueA, rootQ}, 0, 1000)
+	waitForQueuesPendingResource(t, []*objects.Queue{queueA, rootQ}, 20, 1000)
 	waitForPendingAppResource(t, app, 20, 1000)
 
 	assert.Equal(t, app.CurrentState(), objects.Accepted.String())

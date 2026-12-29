@@ -227,6 +227,8 @@ func TestSchedulerRecovery2Allocations(t *testing.T) {
 	})
 
 	assert.NilError(t, err, "AllocationRequest add resources failed")
+	// the scheduling below is manual, the asks must have arrived
+	waitForPendingAppResource(t, app01, 20, 5000)
 	ms.scheduler.MultiStepSchedule(3)
 	ms.mockRM.waitForAllocations(t, 2, 1000)
 	// once we start to process allocation asks from this app, verify the state again

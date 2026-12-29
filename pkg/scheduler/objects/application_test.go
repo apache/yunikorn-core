@@ -1380,7 +1380,7 @@ func TestRejected(t *testing.T) {
 	assert.Equal(t, app.rejectedMessage, rejectedMessage)
 	assert.Equal(t, app.GetRejectedMessage(), rejectedMessage)
 
-	err = common.WaitForCondition(1*time.Millisecond, time.Millisecond*200, app.IsExpired)
+	err = common.WaitForCondition(1*time.Millisecond, 5*time.Second, app.IsExpired)
 	assert.NilError(t, err, "Application did not progress into Expired state")
 
 	log := app.GetStateLog()

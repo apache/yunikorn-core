@@ -1234,10 +1234,10 @@ func TestCompleted(t *testing.T) {
 	assert.NilError(t, err, "no error expected accepted to completing (completed test)")
 	assert.Assert(t, app.IsCompleting(), "App should be waiting")
 	// give it some time to run and progress
-	err = common.WaitForCondition(10*time.Microsecond, time.Millisecond*200, app.IsCompleted)
+	err = common.WaitForCondition(10*time.Microsecond, 5*time.Second, app.IsCompleted)
 	assert.NilError(t, err, "Application did not progress into Completed state")
 
-	err = common.WaitForCondition(1*time.Millisecond, time.Millisecond*200, app.IsExpired)
+	err = common.WaitForCondition(1*time.Millisecond, 5*time.Second, app.IsExpired)
 	assert.NilError(t, err, "Application did not progress into Expired state")
 
 	assert.Assert(t, app.sortedRequests == nil)

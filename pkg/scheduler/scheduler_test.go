@@ -165,8 +165,9 @@ func TestTriggerQuotaPreemption(t *testing.T) {
 
 			scheduler.triggerQuotaPreemption()
 
-			// wait for any async preemption goroutine to complete
+			// time for an unexpected release to show up
 			time.Sleep(300 * time.Millisecond)
+			waitForReleaseEvents(t, testHandler, tc.expectedReleaseCount)
 
 			releaseEventCount := 0
 			for _, event := range testHandler.GetEvents() {

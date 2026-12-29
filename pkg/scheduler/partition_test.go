@@ -4557,8 +4557,9 @@ func TestUpdateAllocationWithQuotaPreemption(t *testing.T) {
 			// call quota preemption on root always
 			partition.root.TryQuotaPreemption()
 
-			// delay so that events are sent out
+			// time for an unexpected release to show up
 			time.Sleep(100 * time.Millisecond)
+			waitForReleaseEvents(t, testHandler, tt.releasedEvents)
 
 			if tt.allocResult == nil {
 				eventsList := testHandler.GetEvents()
@@ -4753,8 +4754,9 @@ func TestUpdateAllocationWithAskAndQuotaPreemption(t *testing.T) {
 			// call quota preemption on root always
 			partition.root.TryQuotaPreemption()
 
-			// delay so that events are sent out
+			// time for an unexpected release to show up
 			time.Sleep(100 * time.Millisecond)
+			waitForReleaseEvents(t, testHandler, tt.releasedEvents)
 
 			if tt.allocResult == nil {
 				eventsList := testHandler.GetEvents()
@@ -6552,4 +6554,18 @@ func TestPartitionStates(t *testing.T) {
 	if err != nil || !p.IsRunning() {
 		t.Errorf("partition is not marked running: %v", err)
 	}
+}
+
+// waitForReleaseEvents waits for count release events, quota preemption sends them from its own goroutine
+func waitForReleaseEvents(t *testing.T, handler *rmproxy.MockedRMProxy, count int) {
+	err := common.WaitForCondition(10*time.Millisecond, 5*time.Second, func() bool {
+		sent := 0
+		for _, event := range handler.GetEvents() {
+			if _, ok := event.(*rmevent.RMReleaseAllocationEvent); ok {
+				sent++
+			}
+		}
+		return sent >= count
+	})
+	assert.NilError(t, err, "release events not sent")
 }

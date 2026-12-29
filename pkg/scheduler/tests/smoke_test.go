@@ -1366,6 +1366,8 @@ func TestDupReleasesInGangScheduling(t *testing.T) {
 		RmID: "rm:123",
 	})
 	assert.NilError(t, err, "AllocationRequest failed")
+	// the scheduling below is manual, the ask must have arrived
+	waitForPendingAppResource(t, app01, 10000000, 5000)
 
 	// schedule and make sure the placeholder gets allocated
 	ms.scheduler.MultiStepSchedule(5)
@@ -1400,6 +1402,8 @@ func TestDupReleasesInGangScheduling(t *testing.T) {
 		RmID: "rm:123",
 	})
 	assert.NilError(t, err, "AllocationRequest 3 failed")
+	// the scheduling below is manual, the ask must have arrived
+	waitForPendingAppResource(t, app01, 10000000, 5000)
 
 	// schedule and this triggers a placeholder REPLACE
 	ms.scheduler.MultiStepSchedule(10)

@@ -967,6 +967,65 @@ func TestServiceAccountGroupName(t *testing.T) {
 	}
 }
 
+func TestParentWildcardWithNamedAncestor(t *testing.T) {
+	for _, subject := range []string{"users", "groups"} {
+		for _, field := range []string{"maxresources", "maxapplications"} {
+			t.Run(subject+"/"+field, func(t *testing.T) {
+				limit := func(name string, value uint64) Limit {
+					var l Limit
+					if subject == "users" {
+						l.Users = []string{name}
+					} else {
+						l.Groups = []string{name}
+					}
+					if field == "maxresources" {
+						l.MaxResources = map[string]string{"memory": fmt.Sprintf("%dMi", value)}
+					} else {
+						l.MaxApplications = value
+					}
+					return l
+				}
+				validate := func(parentName string, rootMax, leafMax uint64) error {
+					leaf := QueueConfig{Name: "leaf", Limits: []Limit{limit("alice", leafMax)}}
+					parent := QueueConfig{
+						Name: "parent", Queues: []QueueConfig{leaf},
+						Limits: []Limit{limit(parentName, 100), limit(common.Wildcard, 50)},
+					}
+					root := QueueConfig{Name: RootQueue, Queues: []QueueConfig{parent}, Limits: []Limit{limit("alice", rootMax)}}
+					return Validate(&SchedulerConfig{Partitions: []PartitionConfig{{Name: DefaultPartition, Queues: []QueueConfig{root}}}})
+				}
+				// Only a named limit at the parent exempts alice from its wildcard.
+				assert.NilError(t, validate("alice", 200, 90))
+				assert.NilError(t, validate("other", 200, 50))
+				// A stricter named ancestor still applies.
+				assert.ErrorContains(t, validate("other", 40, 45), "of queue leaf is greater")
+				assert.ErrorContains(t, validate("other", 200, 90), "of queue leaf is greater")
+			})
+		}
+	}
+}
+
+func TestParentWildcardOnlyAppliesLocalResources(t *testing.T) {
+	// Alice is exempt from root's memory wildcard, but not parent's CPU wildcard.
+	root := QueueConfig{Name: RootQueue, Limits: []Limit{
+		{Users: []string{"alice"}, MaxResources: map[string]string{"memory": "200Mi"}},
+		{Users: []string{common.Wildcard}, MaxResources: map[string]string{"memory": "50Mi"}},
+	}}
+	parent := QueueConfig{Name: "parent", Limits: []Limit{
+		{Users: []string{common.Wildcard}, MaxResources: map[string]string{"vcore": "2"}},
+	}}
+	validate := func(cpu string) error {
+		leaf := QueueConfig{Name: "leaf", Limits: []Limit{
+			{Users: []string{"alice"}, MaxResources: map[string]string{"memory": "90Mi", "vcore": cpu}},
+		}}
+		parent.Queues = []QueueConfig{leaf}
+		root.Queues = []QueueConfig{parent}
+		return checkLimitResource(root, nil, nil)
+	}
+	assert.NilError(t, validate("1"))
+	assert.ErrorContains(t, validate("3"), "of queue leaf is greater")
+}
+
 func TestCheckLimitResource(t *testing.T) { //nolint:funlen
 	testCases := []struct {
 		name   string

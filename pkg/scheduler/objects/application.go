@@ -1019,13 +1019,27 @@ func (sa *Application) AllocateAsk(allocKey string) (*resources.Resource, error)
 	return nil, fmt.Errorf("failed to locate ask with key %s", allocKey)
 }
 
+// DeallocateAsk returns an allocated ask to pending. A completing application goes back to running: it would otherwise
+// complete, and drop the ask, if the ask is not allocated again before the completing timeout.
 func (sa *Application) DeallocateAsk(allocKey string) (*resources.Resource, error) {
 	sa.Lock()
 	defer sa.Unlock()
-	if ask := sa.requests[allocKey]; ask != nil {
-		return sa.deallocateAsk(ask)
+	ask := sa.requests[allocKey]
+	if ask == nil {
+		return nil, fmt.Errorf("failed to locate ask with key %s", allocKey)
 	}
-	return nil, fmt.Errorf("failed to locate ask with key %s", allocKey)
+	delta, err := sa.deallocateAsk(ask)
+	if err != nil {
+		return nil, err
+	}
+	if sa.IsCompleting() {
+		if err = sa.HandleApplicationEvent(RunApplication); err != nil {
+			log.Log(log.SchedApplication).Warn("Application state not changed to Running while deallocating an ask",
+				zap.String("currentState", sa.CurrentState()),
+				zap.Error(err))
+		}
+	}
+	return delta, nil
 }
 
 // RollbackAllocation atomically reverts an allocated ask back to pending state.

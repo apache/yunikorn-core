@@ -21,6 +21,7 @@ package tests
 import (
 	"fmt"
 	"net"
+	"strconv"
 	"time"
 
 	"github.com/apache/yunikorn-core/pkg/common"
@@ -28,9 +29,13 @@ import (
 	"github.com/apache/yunikorn-core/pkg/events"
 	"github.com/apache/yunikorn-core/pkg/scheduler"
 	"github.com/apache/yunikorn-core/pkg/scheduler/objects"
+	"github.com/apache/yunikorn-core/pkg/webservice"
 	"github.com/apache/yunikorn-scheduler-interface/lib/go/api"
 	"github.com/apache/yunikorn-scheduler-interface/lib/go/si"
 )
+
+// not the default port, the tests of pkg/webservice use it and can run at the same time
+const webAppPort = 19080
 
 type mockScheduler struct {
 	proxy          api.SchedulerAPI
@@ -54,6 +59,7 @@ func (m *mockScheduler) Init(config string, autoSchedule bool, withWebapp bool) 
 	BuildInfoMap["k"] = "v"
 
 	events.Init()
+	webservice.SetWebAppPort(webAppPort)
 	m.serviceContext = entrypoint.StartAllServicesWithParams(!autoSchedule, withWebapp)
 
 	m.proxy = m.serviceContext.RMProxy
@@ -63,7 +69,7 @@ func (m *mockScheduler) Init(config string, autoSchedule bool, withWebapp bool) 
 
 	if withWebapp {
 		err := common.WaitForCondition(500*time.Millisecond, 2*time.Second, func() bool {
-			conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", "9080"), time.Second)
+			conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(webAppPort)), time.Second)
 			if err == nil {
 				defer conn.Close()
 				return true

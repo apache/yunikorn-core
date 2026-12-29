@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -62,16 +63,24 @@ func loggingHandler(inner http.Handler, name string) http.HandlerFunc {
 	}
 }
 
+// webAppPort is the port the web app listens on.
+var webAppPort = 9080
+
+// SetWebAppPort should be used for testing only.
+func SetWebAppPort(port int) {
+	webAppPort = port
+}
+
 // StartWebApp starts the web app on the default port.
 func (m *WebService) StartWebApp() {
 	router := newRouter()
 	m.httpServer = &http.Server{
-		Addr:              ":9080",
+		Addr:              ":" + strconv.Itoa(webAppPort),
 		Handler:           compressResponse(router),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	log.Log(log.REST).Info("web-app started", zap.Int("port", 9080))
+	log.Log(log.REST).Info("web-app started", zap.Int("port", webAppPort))
 	go func() {
 		httpError := m.httpServer.ListenAndServe()
 		if httpError != nil && !errors.Is(httpError, http.ErrServerClosed) {

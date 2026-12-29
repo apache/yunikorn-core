@@ -54,7 +54,8 @@ func TestCustomLoggingConfiguration(t *testing.T) {
 	logger, err := config.Build()
 	assert.NilError(t, err, "zap Logger creation failed")
 	log.InitializeLogger(logger, &config)
-	serviceContext := StartAllServices()
+	// without the web app, its port is used by the tests of other packages
+	serviceContext := StartAllServicesWithParams(false, false)
 	defer serviceContext.StopAll()
 	ykManagedLogger := log.Log(log.Core)
 	ykManagedLogger.Info(logMessage)

@@ -172,6 +172,7 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 			return err
 		}
 
+		// Pass down omitted resource types from either a named or a wildcard limit.
 		var existingMax *resources.Resource
 		var ok bool
 		for _, user := range limit.Users {
@@ -180,12 +181,13 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 				if !existingMax.FitInMaxUndef(limitMaxResources) {
 					return fmt.Errorf("user %s max resource %s of queue %s is greater than immediate or ancestor parent maximum resource %s", user, limitMaxResources.String(), cur.Name, existingMax.String())
 				}
-				curUserLimits[user] = resources.ComponentWiseMin(limitMaxResources, existingMax)
 			} else if existingMax, ok = parentUserLimits[common.Wildcard]; user != common.Wildcard && ok {
 				if !existingMax.FitInMaxUndef(limitMaxResources) {
 					return fmt.Errorf("user %s max resource %s of queue %s is greater than wildcard maximum resource %s of immediate or ancestor parent queue", user, limitMaxResources.String(), cur.Name, existingMax.String())
 				}
-				curUserLimits[user] = limitMaxResources
+			}
+			if len(cur.Queues) > 0 && existingMax != nil {
+				curUserLimits[user] = resources.ComponentWiseMin(limitMaxResources, existingMax)
 			} else {
 				curUserLimits[user] = limitMaxResources
 			}
@@ -196,13 +198,13 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 				if !existingMax.FitInMaxUndef(limitMaxResources) {
 					return fmt.Errorf("group %s max resource %s of queue %s is greater than immediate or ancestor parent maximum resource %s", group, limitMaxResources.String(), cur.Name, existingMax.String())
 				}
-				// Override with min resource
-				curGroupLimits[group] = resources.ComponentWiseMin(limitMaxResources, existingMax)
 			} else if existingMax, ok = parentGroupLimits[common.Wildcard]; group != common.Wildcard && ok {
 				if !existingMax.FitInMaxUndef(limitMaxResources) {
 					return fmt.Errorf("group %s max resource %s of queue %s is greater than wildcard maximum resource %s of immediate or ancestor parent queue", group, limitMaxResources.String(), cur.Name, existingMax.String())
 				}
-				curGroupLimits[group] = limitMaxResources
+			}
+			if len(cur.Queues) > 0 && existingMax != nil {
+				curGroupLimits[group] = resources.ComponentWiseMin(limitMaxResources, existingMax)
 			} else {
 				curGroupLimits[group] = limitMaxResources
 			}

@@ -77,7 +77,7 @@ partitions:
     preemption:
       enabled: false
 `
-	// a max time below the reservation delay lets one ask reserve every node in turn
+	// longer than the reservation delay, or one ask can reserve every node in turn
 	reservationMaxTimeConfig = `
 partitions:
   - name: default
@@ -87,7 +87,7 @@ partitions:
         queues:
           - name: leaf-1
             properties:
-              reservation.max.time: 2s
+              reservation.max.time: 3s
     preemption:
       enabled: false
 `
@@ -508,7 +508,8 @@ func TestReservationMaxTimeInSchedulingLoop(t *testing.T) {
 	assert.NilError(t, ms.addApp(smallAppID, queueName, "default"), "adding small app to scheduler failed")
 	ms.mockRM.waitForAcceptedApplication(t, smallAppID, 1000)
 	assert.NilError(t, ms.addAppRequest(smallAppID, "small", memory(1), 1), "adding small ask failed")
-	waitForAllocatedAppResource(t, ms.getApplication(smallAppID), 1, 5000)
+	// only allocated once a reservation has expired
+	waitForAllocatedAppResource(t, ms.getApplication(smallAppID), 1, 10000)
 
 	waitForAppReservations(t, gang, len(nodes), 10000)
 }

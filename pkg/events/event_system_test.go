@@ -176,67 +176,27 @@ func TestEventStreaming(t *testing.T) {
 
 func TestRequestCapacity(t *testing.T) {
 	assert.Equal(t, uint64(math.MaxUint32), uint64(configs.MaxEventCapacity))
-	config := map[string]string{
-		configs.CMEventRequestCapacity: "123",
+	capacity := func(value string) uint64 {
+		return getCapacity(map[string]string{configs.CMEventRequestCapacity: value}, configs.CMEventRequestCapacity, configs.DefaultEventRequestCapacity)
 	}
-	configs.SetConfigMap(config)
-
-	capacity := getRequestCapacity()
-	assert.Equal(t, uint64(123), capacity)
-
-	config = map[string]string{
-		configs.CMEventRequestCapacity: "0",
-	}
-	configs.SetConfigMap(config)
-	capacity = getRequestCapacity()
-	assert.Equal(t, uint64(configs.DefaultEventRequestCapacity), capacity)
-
-	config = map[string]string{
-		configs.CMEventRequestCapacity: "xyz",
-	}
-	configs.SetConfigMap(config)
-	capacity = getRequestCapacity()
-	assert.Equal(t, uint64(configs.DefaultEventRequestCapacity), capacity)
-
+	assert.Equal(t, uint64(123), capacity("123"))
+	assert.Equal(t, uint64(configs.DefaultEventRequestCapacity), capacity("0"))
+	assert.Equal(t, uint64(configs.DefaultEventRequestCapacity), capacity("xyz"))
 	for _, value := range []string{"4294967295", "4294967296", "18446744073709551615"} {
-		configs.SetConfigMap(map[string]string{configs.CMEventRequestCapacity: value})
-		assert.Equal(t, uint64(configs.MaxEventCapacity), getRequestCapacity(), value)
+		assert.Equal(t, uint64(configs.MaxEventCapacity), capacity(value), value)
 	}
-
-	// reset to empty
-	configs.SetConfigMap(map[string]string{})
 }
 
 func TestRingBufferCapacity(t *testing.T) {
-	config := map[string]string{
-		configs.CMEventRingBufferCapacity: "123",
+	capacity := func(value string) uint64 {
+		return getCapacity(map[string]string{configs.CMEventRingBufferCapacity: value}, configs.CMEventRingBufferCapacity, configs.DefaultEventRingBufferCapacity)
 	}
-	configs.SetConfigMap(config)
-
-	capacity := getRingBufferCapacity()
-	assert.Equal(t, uint64(123), capacity)
-
-	config = map[string]string{
-		configs.CMEventRingBufferCapacity: "0",
-	}
-	configs.SetConfigMap(config)
-	capacity = getRingBufferCapacity()
-	assert.Equal(t, uint64(configs.DefaultEventRingBufferCapacity), capacity)
-
-	config = map[string]string{
-		configs.CMEventRingBufferCapacity: "xyz",
-	}
-	configs.SetConfigMap(config)
-	capacity = getRingBufferCapacity()
-	assert.Equal(t, uint64(configs.DefaultEventRingBufferCapacity), capacity)
-
+	assert.Equal(t, uint64(123), capacity("123"))
+	assert.Equal(t, uint64(configs.DefaultEventRingBufferCapacity), capacity("0"))
+	assert.Equal(t, uint64(configs.DefaultEventRingBufferCapacity), capacity("xyz"))
 	for _, value := range []string{"4294967295", "4294967296", "18446744073709551615"} {
-		configs.SetConfigMap(map[string]string{configs.CMEventRingBufferCapacity: value})
-		assert.Equal(t, uint64(configs.MaxEventCapacity), getRingBufferCapacity(), value)
+		assert.Equal(t, uint64(configs.MaxEventCapacity), capacity(value), value)
 	}
-
-	// reset to empty
-	configs.SetConfigMap(map[string]string{})
 }
 
 func TestTruncateEventMessage(t *testing.T) {

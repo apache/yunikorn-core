@@ -2087,8 +2087,9 @@ func TestTimeoutPlaceholderCompleting(t *testing.T) {
 
 func TestTimeoutPlaceholderCompletingWithPreemptedPh(t *testing.T) {
 	setupUGM()
-	phTimeout := common.ConvertSITimeout(5)
-	app, testHandler := newApplicationWithPlaceholderTimeout(appID1, "default", "root.a", 5)
+	// long enough that the timer cannot fire during the test, the timeout is run by hand below
+	phTimeout := common.ConvertSITimeout(60000)
+	app, testHandler := newApplicationWithPlaceholderTimeout(appID1, "default", "root.a", 60000)
 	assert.Assert(t, app.getPlaceholderTimer() == nil, "Placeholder timer should be nil on create")
 	assert.Equal(t, app.execTimeout, phTimeout, "placeholder timeout not initialised correctly")
 	app.SetState(Accepted.String())
@@ -2116,16 +2117,13 @@ func TestTimeoutPlaceholderCompletingWithPreemptedPh(t *testing.T) {
 	app.RemoveAllocation(alloc.GetAllocationKey(), si.TerminationType_UNKNOWN_TERMINATION_TYPE)
 	assert.Assert(t, app.IsCompleting(), "App should be in completing state all allocs have been removed")
 	assertUserGroupResource(t, getTestUserGroup(), resources.Multiply(res, 1))
-	// make sure the placeholders time out
-	err = common.WaitForCondition(10*time.Millisecond, 1*time.Second, func() bool {
-		// Preempt the placeholder in the meantime
-		err = ph.MarkPreempted()
-		assert.NilError(t, err, "Unexpected error when marking placeholder preempted")
-		app.notifyRMAllocationReleased([]*Allocation{ph}, si.TerminationType_PREEMPTED_BY_SCHEDULER,
-			"preempting allocations to free up resources to run ask: "+ph.GetAllocationKey())
-		return app.getPlaceholderTimer() == nil
-	})
-	assert.NilError(t, err, "Placeholder timer did not time out as expected")
+	// preempt the placeholder before the placeholders time out
+	err = ph.MarkPreempted()
+	assert.NilError(t, err, "Unexpected error when marking placeholder preempted")
+	app.notifyRMAllocationReleased([]*Allocation{ph}, si.TerminationType_PREEMPTED_BY_SCHEDULER,
+		"preempting allocations to free up resources to run ask: "+ph.GetAllocationKey())
+	app.timeoutPlaceholderProcessing()
+	assert.Assert(t, app.getPlaceholderTimer() == nil, "Placeholder timer should be cleared")
 	events := testHandler.GetEvents()
 	var found bool
 	for _, event := range events {

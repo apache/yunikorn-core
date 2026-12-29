@@ -152,6 +152,8 @@ func TestBasicReservation(t *testing.T) {
 
 	// Check allocated resource of queue, should be 0 now
 	waitForAllocatedQueueResource(t, leafQueue, 0, 1000)
+	// the queue is updated before the app and the nodes
+	waitForAllocatedNodeResource(t, ms.scheduler.GetClusterContext(), ms.partitionName, nodes, 0, 1000)
 	mem = int(app.GetAllocatedResource().Resources[common.Memory])
 	assert.Equal(t, 0, mem, "allocated app resource not correct after app removal")
 	mem = int(ms.getNode(nodes[0]).GetAllocatedResource().Resources[common.Memory])

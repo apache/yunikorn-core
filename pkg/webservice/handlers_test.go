@@ -3268,6 +3268,13 @@ func TestGetAllocationDAOTimes(t *testing.T) {
 	assert.Equal(t, allocDAO.AllocationTime, bound.UnixNano(), "allocation time should be the bind time")
 	assert.Equal(t, allocDAO.AllocationDelay, (60 * time.Second).Nanoseconds(), "unexpected allocation delay for placeholder replacement")
 
+	// added to the application but the bind time is not set yet: no allocation delay
+	alloc = newAsk()
+	allocDAO = getAllocationDAO(alloc)
+	assert.Equal(t, allocDAO.RequestTime, created.UnixNano(), "unexpected request time for unbound allocation")
+	assert.Equal(t, allocDAO.AllocationTime, created.UnixNano(), "allocation time should be the request time for unbound allocation")
+	assert.Equal(t, allocDAO.AllocationDelay, int64(0), "unbound allocation should have no allocation delay")
+
 	// recovered: already bound when created, no allocation delay
 	alloc = objects.NewAllocationFromSI(&si.Allocation{
 		AllocationKey:    "alloc-1",

@@ -260,10 +260,11 @@ func getAllocationDAO(alloc *objects.Allocation) *dao.AllocationDAOInfo {
 	} else {
 		requestTime = alloc.GetCreateTime().UnixNano()
 	}
-	// recovered allocations were not placed by the scheduler: report no allocation delay
+	// report no allocation delay for a recovered allocation, which the scheduler did not place,
+	// and for an allocation that is not bound yet: the bind time is set after it is added to the application
 	allocTime := requestTime
-	if !alloc.IsRecovered() {
-		allocTime = alloc.GetBindTime().UnixNano()
+	if bindTime := alloc.GetBindTime(); !alloc.IsRecovered() && !bindTime.IsZero() {
+		allocTime = bindTime.UnixNano()
 	}
 	allocDAO := &dao.AllocationDAOInfo{
 		AllocationKey:    alloc.GetAllocationKey(),

@@ -827,6 +827,12 @@ func (sq *Queue) UpdateQueueProperties(oldMaxResource *resources.Resource) {
 					zap.Error(err))
 			}
 		case configs.QuotaPreemptionDelay:
+			// only the root's own value is ignored: children still inherit the property
+			if sq.isRoot() {
+				log.Log(log.SchedQueue).Warn("quota preemption delay is ignored on the root queue",
+					zap.String("value", value))
+				break
+			}
 			sq.quotaPreemptionDelay, err = convertDelay(value, configs.DefaultQuotaPreemptionDelay)
 			if err != nil {
 				log.Log(log.SchedQueue).Debug("quota preemption delay configuration error",

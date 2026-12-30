@@ -2171,6 +2171,19 @@ func TestInheritedQueueProps(t *testing.T) {
 	assert.Equal(t, leaf.quotaPreemptionDelay, time.Duration(10)*time.Second)
 }
 
+func TestRootQuotaPreemptionDelayIgnored(t *testing.T) {
+	root, err := createManagedQueueWithProps(nil, "root", true, map[string]string{"test": "10"}, map[string]string{configs.QuotaPreemptionDelay: "15s"})
+	assert.NilError(t, err, "failed to create root queue")
+	assert.Equal(t, root.quotaPreemptionDelay, time.Duration(0), "root should ignore its own quota preemption delay")
+
+	leaf, err := createManagedQueue(root, "leaf", false, nil)
+	assert.NilError(t, err, "failed to create leaf queue")
+	assert.Equal(t, leaf.quotaPreemptionDelay, 15*time.Second, "child should still inherit the root value")
+
+	leaf.IncAllocatedResource(resources.NewResourceFromMap(map[string]resources.Quantity{"test": 20}), true)
+	assert.Assert(t, root.quotaPreemptionStartTime.IsZero(), "a forced allocation should not start the root timer")
+}
+
 func TestMaxResource(t *testing.T) {
 	resMap := map[string]string{"first": "10"}
 	res, err := resources.NewResourceFromConf(resMap)

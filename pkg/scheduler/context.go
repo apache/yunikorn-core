@@ -610,7 +610,8 @@ func (cc *ClusterContext) addNode(nodeInfo *si.NodeInfo, schedulable bool) error
 	partition := cc.GetPartition(sn.Partition)
 	if partition == nil {
 		err := fmt.Errorf("failed to find partition %s for new node %s", sn.Partition, sn.NodeID)
-		//nolint:godox //TODO: assess impact of partition metrics (this never hit the partition)
+		// No partition owns this node. Count the rejection at scheduler scope
+		// so the failed node health check can report it.
 		metrics.GetSchedulerMetrics().IncFailedNodes()
 		log.Log(log.SchedContext).Error("Failed to add node to non existing partition",
 			zap.String("nodeID", sn.NodeID),

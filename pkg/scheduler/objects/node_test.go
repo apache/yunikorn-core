@@ -560,7 +560,7 @@ func TestTryAddForeignAllocation(t *testing.T) {
 	fRes = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 20, "second": 20})
 	fAlloc2 := newForeignAllocation("foreign-2", "node-123", fRes)
 	assert.Assert(t, node.TryAddAllocation(fAlloc2), "add allocation should have succeeded")
-	assert.Equal(t, 0, listener.updateCount, "unexpected listener update")
+	assert.Equal(t, 1, listener.updateCount, "listener update expected")
 	assert.Assert(t, node.GetAllocation("foreign-2") != nil, "failed to add allocations: allocation foreign-2 not returned")
 	assert.Assert(t, resources.Equals(node.GetOccupiedResource(), fRes), "occupied resource is not zero: %v", node.GetOccupiedResource())
 	assert.Assert(t, resources.Equals(node.GetAllocatedResource(), resources.Zero), "allocated resource is not zero: %v", node.GetAllocatedResource())
@@ -570,7 +570,7 @@ func TestTryAddForeignAllocation(t *testing.T) {
 	fRes = resources.NewResourceFromMap(map[string]resources.Quantity{"first": 25, "second": 35})
 	fAlloc3 := newForeignAllocation("foreign-3", "node-123", fRes)
 	assert.Assert(t, node.TryAddAllocation(fAlloc3), "add allocation should have succeeded")
-	assert.Equal(t, 0, listener.updateCount, "unexpected listener update")
+	assert.Equal(t, 2, listener.updateCount, "listener update expected")
 	assert.Assert(t, node.GetAllocation("foreign-3") != nil, "failed to add allocations: allocation foreign-2 not returned")
 	expectedOccupied := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 45, "second": 55})
 	assert.Assert(t, resources.Equals(node.GetOccupiedResource(), expectedOccupied), "occupied resource calculation is invalid - expected %v got %v",
@@ -653,7 +653,7 @@ func TestRemoveForeignAllocation(t *testing.T) {
 	node.AddAllocation(fAlloc2)
 	assert.Assert(t, node.GetAllocation("foreign-2") != nil, "failed to add allocations: allocation foreign-2 not returned")
 	node.RemoveAllocation("foreign-1")
-	assert.Equal(t, 0, listener.updateCount, "no update expected for foreign allocation add+removal")
+	assert.Equal(t, 3, listener.updateCount, "update expected for foreign allocation add+removal")
 	expectedOccupied := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 11, "second": 11})
 	assert.Assert(t, resources.Equals(node.GetOccupiedResource(), expectedOccupied), "occupied resource calculation is invalid - expected %v got %v",
 		expectedOccupied, node.GetOccupiedResource())
@@ -700,11 +700,14 @@ func TestNodeUpdateAllocatedResource(t *testing.T) {
 	alloc := newAllocation(appID1, nodeID1, piece)
 	node.AddAllocation(alloc)
 	assert.Assert(t, resources.Equals(piece, node.GetAllocatedResource()), "node resources not set correctly")
+	listener := &testListener{}
+	node.AddListener(listener)
 
 	delta := resources.NewResourceFromMap(map[string]resources.Quantity{"first": -10, "second": 10})
 	diff := resources.Add(piece, delta)
 	node.UpdateAllocatedResource(delta)
 	assert.Assert(t, resources.Equals(diff, node.GetAllocatedResource()), "node resources not updated correctly")
+	assert.Equal(t, 1, listener.updateCount, "listener update expected")
 }
 
 func TestGetAllocation(t *testing.T) {
@@ -1047,6 +1050,8 @@ func TestUpdateForeignAllocation(t *testing.T) {
 	allocRes := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10, "second": 20})
 	alloc := newForeignAllocation(foreignAlloc1, nodeID1, allocRes)
 	node.AddAllocation(alloc)
+	listener := &testListener{}
+	node.AddListener(listener)
 
 	// update existing allocation
 	updatedRes := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 15, "second": 0})
@@ -1055,6 +1060,7 @@ func TestUpdateForeignAllocation(t *testing.T) {
 	expectedOccupied := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 15})
 	expectedAvailable := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 85, "second": 200})
 	assert.Assert(t, prev == alloc, "returned previous allocation is different")
+	assert.Equal(t, 1, listener.updateCount, "listener update expected")
 	assert.Assert(t, resources.Equals(node.GetOccupiedResource(), expectedOccupied), "occupied resource has been updated incorrectly")
 	assert.Assert(t, resources.Equals(node.GetAllocatedResource(), resources.Zero), "allocated resource has changed")
 	assert.Assert(t, resources.Equals(node.GetAvailableResource(), expectedAvailable), "avaiable resource has been updated incorrectly")
@@ -1072,6 +1078,7 @@ func TestUpdateForeignAllocation(t *testing.T) {
 	prev = node.UpdateForeignAllocation(alloc2)
 	assert.Assert(t, prev == nil, "unexpected previous allocation returned")
 	assert.Assert(t, node.GetAllocation(foreignAlloc2) == alloc2, "foreign allocation not found")
+	assert.Equal(t, 2, listener.updateCount, "unexpected listener update for unknown allocation")
 
 	// test error handling when MarkPreempted() fails on foreign allocation update
 	// scenario: existing allocation is preempted, but new allocation is already released

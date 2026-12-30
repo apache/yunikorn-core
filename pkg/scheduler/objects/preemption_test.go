@@ -375,55 +375,74 @@ func TestIsVictimQueueOverGuaranteed(t *testing.T) {
 
 func TestSortVictimsForPreemption(t *testing.T) {
 	res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
-	regularLowOlder := createAllocation("regularLowOlder", "app1", nodeID1, true, false, 5, false, res)
-	regularLowOlder.createTime = testBaseTime
-	regularLowNewer := createAllocation("regularLowNewer", "app1", nodeID1, true, false, 5, false, res)
-	regularLowNewer.createTime = testBaseTime.Add(time.Minute)
-	regularPod := createAllocation("regularPod", "app1", nodeID1, true, false, 10, false, res)
-	originatorPod := createAllocation("originatorPod", "app1", nodeID1, true, true, 10, false, res)
-	optedOutPod := createAllocation("optedOutPod", "app1", nodeID1, false, false, 10, false, res)
-	optedOutOriginatorPod := createAllocation("optedOutOriginatorPod", "app1", nodeID1, false, true, 10, false, res)
-
-	allocationsByNode := map[string][]*Allocation{
-		nodeID1: {optedOutPod, originatorPod, regularPod, regularLowOlder, regularLowNewer, optedOutOriginatorPod},
-	}
-	sortVictimsForPreemption(allocationsByNode)
-
-	allocations := allocationsByNode[nodeID1]
-	assert.Equal(t, allocations[0].GetAllocationKey(), "regularLowNewer")
-	assert.Equal(t, allocations[1].GetAllocationKey(), "regularLowOlder")
-	assert.Equal(t, allocations[2].GetAllocationKey(), "regularPod")
-	assert.Equal(t, allocations[3].GetAllocationKey(), "optedOutPod")
-	assert.Equal(t, allocations[4].GetAllocationKey(), "originatorPod")
-	assert.Equal(t, allocations[5].GetAllocationKey(), "optedOutOriginatorPod")
-}
-
-func TestSortVictimsForPreemptionTieBreak(t *testing.T) {
-	res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10})
 	createTime := time.Unix(1700000000, 0)
-	allocA := createAllocation("alloc-a", "app1", nodeID1, true, false, 10, false, res)
-	allocA.createTime = createTime
-	allocB := createAllocation("alloc-b", "app1", nodeID1, true, false, 10, false, res)
-	allocB.createTime = createTime
-	allocC := createAllocation("alloc-c", "app1", nodeID1, true, false, 10, false, res)
-	allocC.createTime = createTime
-	allocZ := createAllocation("alloc-z", "app1", nodeID1, true, false, 10, false, res)
-	allocZ.createTime = createTime.Add(time.Second)
+	newVictim := func(key string, allowPreemptSelf, originator bool, priority int32, created time.Time) *Allocation {
+		victim := createAllocation(key, "app1", nodeID1, allowPreemptSelf, originator, priority, false, res)
+		victim.createTime = created
+		return victim
+	}
+	tests := []struct {
+		name     string
+		input    []*Allocation
+		expected []string
+	}{
+		{
+			name: "originator, allow-preempt-self and priority ordering",
+			input: []*Allocation{
+				newVictim("optedOutPod", false, false, 10, createTime),
+				newVictim("originatorPod", true, true, 10, createTime),
+				newVictim("regularPod", true, false, 10, createTime),
+				newVictim("regularLowOlder", true, false, 5, createTime.Add(-2*time.Minute)),
+				newVictim("regularLowNewer", true, false, 5, createTime.Add(-time.Minute)),
+				newVictim("optedOutOriginatorPod", false, true, 10, createTime),
+			},
+			expected: []string{"regularLowNewer", "regularLowOlder", "regularPod", "optedOutPod", "originatorPod", "optedOutOriginatorPod"},
+		},
+		{
+			name: "originator and allow-preempt-self before creation time",
+			input: []*Allocation{
+				newVictim("optedOutPod", false, false, 10, createTime.Add(time.Second)),
+				newVictim("originatorPod", true, true, 10, createTime.Add(2*time.Second)),
+				newVictim("regularPod", true, false, 10, createTime),
+				newVictim("optedOutOriginatorPod", false, true, 10, createTime.Add(3*time.Second)),
+			},
+			expected: []string{"regularPod", "optedOutPod", "originatorPod", "optedOutOriginatorPod"},
+		},
+		{
+			name: "creation time before allocation key",
+			input: []*Allocation{
+				newVictim("alloc-c", true, false, 10, createTime),
+				newVictim("alloc-z", true, false, 10, createTime.Add(time.Second)),
+				newVictim("alloc-a", true, false, 10, createTime),
+				newVictim("alloc-b", true, false, 10, createTime),
+			},
+			expected: []string{"alloc-z", "alloc-a", "alloc-b", "alloc-c"},
+		},
+		{
+			name: "same ordering with different input order",
+			input: []*Allocation{
+				newVictim("alloc-b", true, false, 10, createTime),
+				newVictim("alloc-c", true, false, 10, createTime),
+				newVictim("alloc-a", true, false, 10, createTime),
+				newVictim("alloc-z", true, false, 10, createTime.Add(time.Second)),
+			},
+			expected: []string{"alloc-z", "alloc-a", "alloc-b", "alloc-c"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			allocationsByNode := map[string][]*Allocation{
+				nodeID1: tt.input,
+			}
+			sortVictimsForPreemption(allocationsByNode)
 
-	for _, input := range [][]*Allocation{
-		{allocC, allocZ, allocA, allocB},
-		{allocB, allocC, allocA, allocZ},
-	} {
-		allocationsByNode := map[string][]*Allocation{
-			nodeID1: input,
-		}
-		sortVictimsForPreemption(allocationsByNode)
-
-		allocations := allocationsByNode[nodeID1]
-		assert.Equal(t, allocations[0].GetAllocationKey(), "alloc-z")
-		assert.Equal(t, allocations[1].GetAllocationKey(), "alloc-a")
-		assert.Equal(t, allocations[2].GetAllocationKey(), "alloc-b")
-		assert.Equal(t, allocations[3].GetAllocationKey(), "alloc-c")
+			allocations := allocationsByNode[nodeID1]
+			keys := make([]string, len(allocations))
+			for i, allocation := range allocations {
+				keys[i] = allocation.GetAllocationKey()
+			}
+			assert.DeepEqual(t, keys, tt.expected)
+		})
 	}
 }
 
@@ -3605,6 +3624,17 @@ func TestInitWorkingState_ForeignVictims(t *testing.T) {
 	resNoMatch := resources.NewResourceFromMap(map[string]resources.Quantity{"second": 5})
 
 	staticForeign := createForeignAllocation("foreign-static", nodeID1, resMatch, 1, false, true, false)
+	nonPreemptableForeign := NewAllocationFromSI(&si.Allocation{
+		AllocationKey:    "foreign-non-preemptable",
+		AllocationTags:   map[string]string{siCommon.Foreign: siCommon.AllocTypeNonPreemptable},
+		ResourcePerAlloc: resMatch.ToProto(),
+		Priority:         1,
+		NodeID:           nodeID1,
+		PreemptionPolicy: &si.PreemptionPolicy{
+			AllowPreemptSelf:  false,
+			AllowPreemptOther: false,
+		},
+	})
 	dsForeign := createForeignAllocation("foreign-ds", nodeID1, resMatch, 1, false, false, true)
 	preemptedForeign := createForeignAllocation("foreign-preempted", nodeID1, resMatch, 1, true, false, false)
 	assert.NilError(t, preemptedForeign.MarkPreempted())
@@ -3618,7 +3648,7 @@ func TestInitWorkingState_ForeignVictims(t *testing.T) {
 	eligibleMidPrio := createForeignAllocation("foreign-mid-prio", nodeID1, resMatch, 5, true, false, false)
 
 	for _, fAlloc := range []*Allocation{
-		staticForeign, dsForeign, preemptedForeign, releasedForeign,
+		staticForeign, nonPreemptableForeign, dsForeign, preemptedForeign, releasedForeign,
 		noMatchForeign, equalPrioForeign, higherPrioForeign,
 		eligibleOptedOut, eligibleMidPrio, eligibleLowPrio,
 	} {
@@ -3694,6 +3724,60 @@ func TestTryPreemption_ForeignVictimOnNode(t *testing.T) {
 	assert.Equal(t, len(releaseEvent.ReleasedAllocations), 1)
 	assert.Equal(t, releaseEvent.ReleasedAllocations[0].AllocationKey, "foreign-1")
 	assert.Equal(t, releaseEvent.ReleasedAllocations[0].TerminationType, si.TerminationType_PREEMPTED_BY_SCHEDULER)
+}
+
+func TestTryPreemption_NonPreemptableForeignAllocationSkipped(t *testing.T) {
+	appQueueMapping := NewAppQueueMapping()
+	node1 := newNode(nodeID1, map[string]resources.Quantity{"first": 10})
+	node2 := newNode(nodeID2, map[string]resources.Quantity{"first": 10})
+	iterator := getNodeIteratorFn(node1, node2)
+	rootQ, err := createRootQueue(map[string]string{"first": "20"})
+	assert.NilError(t, err)
+	childQ, err := createManagedQueueGuaranteed(rootQ, "child", false, map[string]string{"first": "20"}, map[string]string{"first": "10"}, appQueueMapping)
+	assert.NilError(t, err)
+
+	// node1 only has a non-preemptable foreign allocation (e.g. YuniKorn control-plane pod)
+	nonPreemptable := NewAllocationFromSI(&si.Allocation{
+		AllocationKey:    "yk-control-plane",
+		AllocationTags:   map[string]string{siCommon.Foreign: siCommon.AllocTypeNonPreemptable},
+		ResourcePerAlloc: resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}).ToProto(),
+		Priority:         0,
+		NodeID:           nodeID1,
+		PreemptionPolicy: &si.PreemptionPolicy{
+			AllowPreemptSelf:  false,
+			AllowPreemptOther: false,
+		},
+	})
+	assert.Check(t, node1.TryAddAllocation(nonPreemptable))
+
+	// node2 has a regular foreign allocation that opted out via annotation (soft preference)
+	optedOutForeign := createForeignAllocation("foreign-opted-out", nodeID2, resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}), 1, false, false, false)
+	assert.Check(t, node2.TryAddAllocation(optedOutForeign))
+
+	app, ask, err := creatApp2(childQ, map[string]resources.Quantity{"first": 5}, "ask-1", appQueueMapping)
+	assert.NilError(t, err)
+	ask.priority = 10
+
+	releaseReceived := make(chan *rmevent.RMReleaseAllocationEvent, 1)
+	app.rmEventHandler = &mockAppEventHandler{callback: func(ev any) {
+		if releaseEvent, ok := ev.(*rmevent.RMReleaseAllocationEvent); ok {
+			releaseReceived <- releaseEvent
+		}
+	}}
+
+	headRoom := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 20})
+	preemptor := NewPreemptor(app, headRoom, 30*time.Second, ask, iterator(), false)
+
+	result, ok := preemptor.TryPreemption()
+	assert.Assert(t, ok, "expected preemption to succeed using node2")
+	assert.Assert(t, result != nil)
+	assert.Equal(t, result.NodeID, nodeID2)
+	assert.Check(t, !nonPreemptable.IsPreempted(), "non-preemptable foreign allocation must never be preempted")
+	assert.Check(t, optedOutForeign.IsPreempted(), "opted-out regular foreign allocation on node2 should be preempted instead")
+
+	releaseEvent := waitForRMReleaseEvent(t, releaseReceived)
+	assert.Equal(t, len(releaseEvent.ReleasedAllocations), 1)
+	assert.Equal(t, releaseEvent.ReleasedAllocations[0].AllocationKey, "foreign-opted-out")
 }
 
 func TestTryPreemption_ForeignVictimDoesNotFreeQueueHeadroom(t *testing.T) {
@@ -3834,6 +3918,272 @@ func TestTryPreemption_ForeignVictimWithOverGuaranteedQueue(t *testing.T) {
 			for i, key := range tc.expectedReleasedKeys {
 				assert.Equal(t, releaseEvent.ReleasedAllocations[i].AllocationKey, key)
 				assert.Equal(t, releaseEvent.ReleasedAllocations[i].TerminationType, si.TerminationType_PREEMPTED_BY_SCHEDULER)
+			}
+		})
+	}
+}
+
+//nolint:funlen // Table-driven test cases co-located for preemption guaranteed floor scenarios.
+func TestTryPreemption_VictimQueueGuaranteedFloorViolation(t *testing.T) {
+	testCases := []struct {
+		name                 string
+		nodeResource         map[string]resources.Quantity
+		rootMax              map[string]string
+		parentMax            map[string]string
+		parentGuaranteed     map[string]string
+		child1Guaranteed     map[string]string
+		child2Guaranteed     map[string]string
+		victimResources      []map[string]resources.Quantity
+		foreignVictims       []map[string]resources.Quantity
+		askResource          map[string]resources.Quantity
+		expectedCalcIndex    int
+		expectedCalcVictims  []string
+		expectedPreemptOk    bool
+		expectedPreemptedKey string
+	}{
+		{
+			name:                 "all candidate victims exceed preemptable quota",
+			nodeResource:         map[string]resources.Quantity{"first": 14, "second": 2},
+			rootMax:              map[string]string{"first": "14", "second": "2"},
+			parentMax:            map[string]string{"first": "14", "second": "2"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     map[string]string{"first": "10"},
+			child2Guaranteed:     map[string]string{"first": "4", "second": "2"},
+			victimResources:      []map[string]resources.Quantity{{"first": 6}, {"first": 6}},
+			askResource:          map[string]resources.Quantity{"first": 4},
+			expectedCalcIndex:    -1,
+			expectedCalcVictims:  nil,
+			expectedPreemptOk:    false,
+			expectedPreemptedKey: "",
+		},
+		{
+			name:                 "oversized victims skipped in first pass to select smaller fitting victim",
+			nodeResource:         map[string]resources.Quantity{"first": 14, "second": 2},
+			rootMax:              map[string]string{"first": "14", "second": "2"},
+			parentMax:            map[string]string{"first": "14", "second": "2"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     map[string]string{"first": "10"},
+			child2Guaranteed:     map[string]string{"first": "4", "second": "2"},
+			victimResources:      []map[string]resources.Quantity{{"first": 6}, {"first": 4}, {"first": 2, "second": 2}},
+			askResource:          map[string]resources.Quantity{"first": 4},
+			expectedCalcIndex:    0,
+			expectedCalcVictims:  []string{"alloc-3"},
+			expectedPreemptOk:    true,
+			expectedPreemptedKey: "alloc-3",
+		},
+		{
+			name:                 "second pass filters tail victim exceeding remaining preemptable quota",
+			nodeResource:         map[string]resources.Quantity{"first": 14, "second": 2},
+			rootMax:              map[string]string{"first": "14", "second": "2"},
+			parentMax:            map[string]string{"first": "14", "second": "2"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     map[string]string{"first": "6"},
+			child2Guaranteed:     map[string]string{"first": "8", "second": "2"},
+			victimResources:      []map[string]resources.Quantity{{"first": 6}, {"first": 4}, {"first": 2, "second": 2}},
+			askResource:          map[string]resources.Quantity{"first": 2, "second": 2},
+			expectedCalcIndex:    0,
+			expectedCalcVictims:  []string{"alloc-3", "alloc-2"},
+			expectedPreemptOk:    true,
+			expectedPreemptedKey: "alloc-3",
+		},
+		{
+			name:                 "non-ask resource dimension protected from dropping below guaranteed floor",
+			nodeResource:         map[string]resources.Quantity{"first": 12, "second": 12},
+			rootMax:              map[string]string{"first": "20", "second": "20"},
+			parentMax:            map[string]string{"first": "20", "second": "20"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     map[string]string{"first": "10", "second": "10"},
+			child2Guaranteed:     map[string]string{"first": "10"},
+			victimResources:      []map[string]resources.Quantity{{"first": 10, "second": 9}, {"first": 2, "second": 3}},
+			askResource:          map[string]resources.Quantity{"first": 2},
+			expectedCalcIndex:    -1,
+			expectedCalcVictims:  nil,
+			expectedPreemptOk:    false,
+			expectedPreemptedKey: "",
+		},
+		{
+			name:                 "under-guaranteed non-ask dimension does not block over-guaranteed ask dimension reclaim",
+			nodeResource:         map[string]resources.Quantity{"first": 14, "second": 2},
+			rootMax:              map[string]string{"first": "30", "second": "30"},
+			parentMax:            map[string]string{"first": "30", "second": "30"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     map[string]string{"first": "10", "second": "20"},
+			child2Guaranteed:     map[string]string{"first": "10"},
+			victimResources:      []map[string]resources.Quantity{{"first": 10}, {"first": 4, "second": 2}},
+			askResource:          map[string]resources.Quantity{"first": 4},
+			expectedCalcIndex:    0,
+			expectedCalcVictims:  []string{"alloc-2"},
+			expectedPreemptOk:    true,
+			expectedPreemptedKey: "alloc-2",
+		},
+		{
+			name:                 "parent queue guaranteed floor violation rejected",
+			nodeResource:         map[string]resources.Quantity{"first": 26},
+			rootMax:              map[string]string{"first": "30"},
+			parentMax:            map[string]string{"first": "30"},
+			parentGuaranteed:     map[string]string{"first": "20"},
+			child1Guaranteed:     nil,
+			child2Guaranteed:     nil,
+			victimResources:      []map[string]resources.Quantity{{"first": 18}, {"first": 8}},
+			askResource:          map[string]resources.Quantity{"first": 4},
+			expectedCalcIndex:    -1,
+			expectedCalcVictims:  nil,
+			expectedPreemptOk:    false,
+			expectedPreemptedKey: "",
+		},
+		{
+			name:                 "shared ancestor with guaranteed ask queue exempt from parent floor",
+			nodeResource:         map[string]resources.Quantity{"first": 6},
+			rootMax:              map[string]string{"first": "30"},
+			parentMax:            map[string]string{"first": "30"},
+			parentGuaranteed:     map[string]string{"first": "20"},
+			child1Guaranteed:     nil,
+			child2Guaranteed:     map[string]string{"first": "4"},
+			victimResources:      []map[string]resources.Quantity{{"first": 6}},
+			askResource:          map[string]resources.Quantity{"first": 4},
+			expectedCalcIndex:    0,
+			expectedCalcVictims:  []string{"alloc-1"},
+			expectedPreemptOk:    true,
+			expectedPreemptedKey: "alloc-1",
+		},
+		{
+			name:                 "shared ancestor without guaranteed ask queue enforces parent floor",
+			nodeResource:         map[string]resources.Quantity{"first": 6},
+			rootMax:              map[string]string{"first": "30"},
+			parentMax:            map[string]string{"first": "30"},
+			parentGuaranteed:     map[string]string{"first": "20"},
+			child1Guaranteed:     nil,
+			child2Guaranteed:     nil,
+			victimResources:      []map[string]resources.Quantity{{"first": 6}},
+			askResource:          map[string]resources.Quantity{"first": 4},
+			expectedCalcIndex:    -1,
+			expectedCalcVictims:  nil,
+			expectedPreemptOk:    false,
+			expectedPreemptedKey: "",
+		},
+		{
+			name:                 "unguaranteed resource type with positive usage reclaimed",
+			nodeResource:         map[string]resources.Quantity{"first": 12, "third": 2},
+			rootMax:              map[string]string{"first": "20", "third": "10"},
+			parentMax:            map[string]string{"first": "20", "third": "10"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     map[string]string{"first": "10"},
+			child2Guaranteed:     map[string]string{"first": "4"},
+			victimResources:      []map[string]resources.Quantity{{"first": 12}, {"third": 2}},
+			askResource:          map[string]resources.Quantity{"third": 2},
+			expectedCalcIndex:    0,
+			expectedCalcVictims:  []string{"alloc-2"},
+			expectedPreemptOk:    true,
+			expectedPreemptedKey: "alloc-2",
+		},
+		{
+			name:                 "unguaranteed resource type ignores victim touching guaranteed floor",
+			nodeResource:         map[string]resources.Quantity{"first": 16, "third": 1},
+			rootMax:              map[string]string{"first": "20", "third": "10"},
+			parentMax:            map[string]string{"first": "20", "third": "10"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     map[string]string{"first": "12"},
+			child2Guaranteed:     map[string]string{"first": "4"},
+			victimResources:      []map[string]resources.Quantity{{"first": 10}, {"first": 6, "third": 1}},
+			askResource:          map[string]resources.Quantity{"third": 1},
+			expectedCalcIndex:    -1,
+			expectedCalcVictims:  nil,
+			expectedPreemptOk:    false,
+			expectedPreemptedKey: "",
+		},
+		{
+			name:                 "insufficient head victims leave ask unmet and return nil",
+			nodeResource:         map[string]resources.Quantity{"first": 12},
+			rootMax:              map[string]string{"first": "20"},
+			parentMax:            map[string]string{"first": "20"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     map[string]string{"first": "10"},
+			child2Guaranteed:     map[string]string{"first": "4"},
+			victimResources:      []map[string]resources.Quantity{{"first": 10}, {"first": 2}},
+			askResource:          map[string]resources.Quantity{"first": 4},
+			expectedCalcIndex:    -1,
+			expectedCalcVictims:  nil,
+			expectedPreemptOk:    false,
+			expectedPreemptedKey: "",
+		},
+		{
+			name:                 "foreign victim in tail preserved without queue headroom check",
+			nodeResource:         map[string]resources.Quantity{"first": 5, "second": 5},
+			rootMax:              map[string]string{"first": "20", "second": "20"},
+			parentMax:            map[string]string{"first": "20", "second": "20"},
+			parentGuaranteed:     nil,
+			child1Guaranteed:     nil,
+			child2Guaranteed:     map[string]string{"first": "5"},
+			foreignVictims:       []map[string]resources.Quantity{{"first": 5}, {"second": 5}},
+			askResource:          map[string]resources.Quantity{"first": 5},
+			expectedCalcIndex:    0,
+			expectedCalcVictims:  []string{"foreign-1", "foreign-2"},
+			expectedPreemptOk:    true,
+			expectedPreemptedKey: "foreign-1",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			appQueueMapping := NewAppQueueMapping()
+			node1 := newNode(nodeID1, tc.nodeResource)
+			iterator := getNodeIteratorFn(node1)
+			rootQ, err := createRootQueue(tc.rootMax)
+			assert.NilError(t, err)
+			parentQ, err := createManagedQueueGuaranteed(rootQ, "parent", true, tc.parentMax, tc.parentGuaranteed, appQueueMapping)
+			assert.NilError(t, err)
+			childQ1, err := createManagedQueueGuaranteed(parentQ, "child1", false, tc.parentMax, tc.child1Guaranteed, appQueueMapping)
+			assert.NilError(t, err)
+			childQ2, err := createManagedQueueGuaranteed(parentQ, "child2", false, tc.parentMax, tc.child2Guaranteed, appQueueMapping)
+			assert.NilError(t, err)
+
+			app1 := newApplication(appID1, "default", "root.parent.child1")
+			app1.SetQueue(childQ1)
+			childQ1.AddApplication(app1)
+			appQueueMapping.AddAppQueueMapping(app1.ApplicationID, childQ1)
+
+			allocs := make([]*Allocation, 0, len(tc.victimResources))
+			for i, resMap := range tc.victimResources {
+				key := fmt.Sprintf("alloc-%d", i+1)
+				res := resources.NewResourceFromMap(resMap)
+				ask := newAllocationAsk(key, appID1, res)
+				ask.createTime = time.Now().Add(-time.Duration(i+1) * time.Hour)
+				assert.NilError(t, app1.AddAllocationAsk(ask))
+				alloc := newAllocationWithKey(key, appID1, nodeID1, res)
+				alloc.createTime = ask.createTime
+				assert.NilError(t, app1.AddAllocation(alloc))
+				assert.Check(t, node1.TryAddAllocation(alloc), "node1 alloc failed")
+				assert.NilError(t, childQ1.TryIncAllocatedResource(res))
+				allocs = append(allocs, alloc)
+			}
+			for i, resMap := range tc.foreignVictims {
+				key := fmt.Sprintf("foreign-%d", i+1)
+				res := resources.NewResourceFromMap(resMap)
+				foreign := createForeignAllocation(key, nodeID1, res, int32(-i-1), true, false, false)
+				foreign.createTime = time.Now().Add(-time.Duration(i+1) * time.Hour)
+				assert.Check(t, node1.TryAddAllocation(foreign), "node1 foreign alloc failed")
+				allocs = append(allocs, foreign)
+			}
+
+			app2, preemptorAsk, err := creatApp2(childQ2, tc.askResource, "preemptor", appQueueMapping)
+			assert.NilError(t, err)
+			headRoom := childQ2.getHeadRoom()
+
+			calcPreemptor := NewPreemptor(app2, headRoom, 30*time.Second, preemptorAsk, iterator(), false)
+			calcPreemptor.initWorkingState()
+			calcIndex, calcVictims := calcPreemptor.calculateVictimsByNode(node1.GetAvailableResource(), allocs)
+			assert.Equal(t, tc.expectedCalcIndex, calcIndex)
+			assert.Equal(t, len(tc.expectedCalcVictims), len(calcVictims))
+			for i, expectedKey := range tc.expectedCalcVictims {
+				assert.Equal(t, expectedKey, calcVictims[i].GetAllocationKey())
+			}
+
+			preemptor := NewPreemptor(app2, headRoom, 30*time.Second, preemptorAsk, iterator(), false)
+			result, ok := preemptor.TryPreemption()
+			assert.Equal(t, tc.expectedPreemptOk, ok)
+			assert.Equal(t, tc.expectedPreemptOk, result != nil)
+			for _, alloc := range allocs {
+				assert.Equal(t, alloc.GetAllocationKey() == tc.expectedPreemptedKey, alloc.IsPreempted())
 			}
 		})
 	}

@@ -1366,6 +1366,8 @@ func TestDupReleasesInGangScheduling(t *testing.T) {
 		RmID: "rm:123",
 	})
 	assert.NilError(t, err, "AllocationRequest failed")
+	// the scheduling below is manual, the ask must have arrived
+	waitForPendingAppResource(t, app01, 10000000, 5000)
 
 	// schedule and make sure the placeholder gets allocated
 	ms.scheduler.MultiStepSchedule(5)
@@ -1400,6 +1402,8 @@ func TestDupReleasesInGangScheduling(t *testing.T) {
 		RmID: "rm:123",
 	})
 	assert.NilError(t, err, "AllocationRequest 3 failed")
+	// the scheduling below is manual, the ask must have arrived
+	waitForPendingAppResource(t, app01, 10000000, 5000)
 
 	// schedule and this triggers a placeholder REPLACE
 	ms.scheduler.MultiStepSchedule(10)
@@ -1629,10 +1633,10 @@ partitions:
 	assert.Equal(t, int(root.GetAllocatedResource().Resources[siCommon.Memory]), 0, "root allocated memory incorrect")
 	assert.Equal(t, int(app.GetAllocatedResource().Resources[siCommon.Memory]), 0, "app allocated memory incorrect")
 
-	// Check app to Completing status
-	assert.Equal(t, app01.CurrentState(), objects.Completing.String())
+	// the completing timeout is short, the app can be completed already
+	assert.Assert(t, app01.IsCompleting() || app01.IsCompleted(), "unexpected state: %s", app01.CurrentState())
 	// the app changes from completing state to completed state
-	err = common.WaitForCondition(1*time.Millisecond, time.Millisecond*200, app.IsCompleted)
+	err = common.WaitForCondition(1*time.Millisecond, 5*time.Second, app.IsCompleted)
 	assert.NilError(t, err, "App should be in Completed state")
 	// partition manager should be able to clean up the dynamically created queue.
 	if err = common.WaitForCondition(1*time.Millisecond, time.Second*11, func() bool {

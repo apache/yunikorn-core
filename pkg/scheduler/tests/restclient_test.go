@@ -62,7 +62,7 @@ func (c *RClient) GetEventsStream(count uint64) (io.ReadCloser, error) {
 func (c *RClient) newRequest(method, path string) (*http.Request, error) {
 	rel := &url.URL{Path: path}
 	wsUrl := &url.URL{
-		Host:   "localhost:9080",
+		Host:   "localhost:" + strconv.Itoa(webAppPort),
 		Scheme: "http",
 	}
 

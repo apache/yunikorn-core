@@ -147,11 +147,12 @@ func (gt *GroupTracker) decreaseAllTrackedResourceUsage(hierarchy []string) map[
 	}
 	gt.Lock()
 	defer gt.Unlock()
-	applications := gt.queueTracker.decreaseTrackedResourceUsageDownwards(hierarchy)
+	applications, _ := gt.queueTracker.decreaseTrackedResourceUsageDownwards(hierarchy)
 	removedApplications := make(map[string]string)
 	for app := range applications {
 		if u, ok := gt.applications[app]; ok {
 			removedApplications[app] = u
+			delete(gt.applications, app)
 		}
 	}
 	return removedApplications

@@ -249,6 +249,28 @@ partitions:
                     cpu: "200"
 `
 
+const wildcardGroupLimitsConfig = `
+partitions:
+    - name: default
+      queues:
+        - name: root
+          parent: true
+          submitacl: '*'
+          queues:
+            - name: default
+              limits:
+                - limit: ""
+                  groups:
+                    - othergroup
+                  maxresources:
+                    cpu: "100"
+                - limit: ""
+                  groups:
+                    - "*"
+                  maxresources:
+                    cpu: "200"
+`
+
 const placementRuleConfig = `
 partitions:
     - name: default
@@ -1385,6 +1407,7 @@ func TestGetPartitionNode(t *testing.T) {
 	// create test allocations
 	resAlloc1 := resources.NewResourceFromMap(map[string]resources.Quantity{siCommon.Memory: 500, siCommon.CPU: 300})
 	resAlloc2 := resources.NewResourceFromMap(map[string]resources.Quantity{siCommon.Memory: 300, siCommon.CPU: 500})
+	resAlloc3 := resources.NewResourceFromMap(map[string]resources.Quantity{siCommon.Memory: 100, siCommon.CPU: 100})
 	alloc1 := newAlloc("alloc-1", appID, node1ID, resAlloc1)
 	err = partition.AddNode(node1)
 	assert.NilError(t, err, "add node to partition should not have failed")
@@ -1398,6 +1421,10 @@ func TestGetPartitionNode(t *testing.T) {
 	falloc2 := newForeignAlloc("foreign-2", node1ID, resAlloc2, siCommon.AllocTypeStatic, 123)
 	_, allocCreated, err = partition.UpdateAllocation(falloc2)
 	assert.NilError(t, err, "add falloc-2 should not have failed")
+	assert.Check(t, allocCreated)
+	falloc3 := newForeignAlloc("foreign-3", node1ID, resAlloc3, siCommon.AllocTypeNonPreemptable, 456)
+	_, allocCreated, err = partition.UpdateAllocation(falloc3)
+	assert.NilError(t, err, "add falloc-3 should not have failed")
 	assert.Check(t, allocCreated)
 
 	alloc2 := newAlloc("alloc-2", appID, node2ID, resAlloc2)
@@ -1419,13 +1446,18 @@ func TestGetPartitionNode(t *testing.T) {
 	err = json.Unmarshal(resp.outputBytes, &nodeInfo)
 	assert.NilError(t, err, unmarshalError)
 	assertNodeInfo(t, &nodeInfo, node1ID, "alloc-1", attributesOfnode1, map[string]int64{"memory": 50, "vcore": 30})
-	assert.Equal(t, 2, len(nodeInfo.ForeignAllocations))
-	if nodeInfo.ForeignAllocations[0].AllocationKey == "foreign-1" {
-		assertForeignAllocation(t, "foreign-1", "0", node1ID, resAlloc1, true, nodeInfo.ForeignAllocations[0])
-		assertForeignAllocation(t, "foreign-2", "123", node1ID, resAlloc2, false, nodeInfo.ForeignAllocations[1])
-	} else {
-		assertForeignAllocation(t, "foreign-1", "0", node1ID, resAlloc1, true, nodeInfo.ForeignAllocations[1])
-		assertForeignAllocation(t, "foreign-2", "123", node1ID, resAlloc2, false, nodeInfo.ForeignAllocations[0])
+	assert.Equal(t, 3, len(nodeInfo.ForeignAllocations))
+	for _, fInfo := range nodeInfo.ForeignAllocations {
+		switch fInfo.AllocationKey {
+		case "foreign-1":
+			assertForeignAllocation(t, "foreign-1", "0", node1ID, resAlloc1, true, fInfo)
+		case "foreign-2":
+			assertForeignAllocation(t, "foreign-2", "123", node1ID, resAlloc2, false, fInfo)
+		case "foreign-3":
+			assertForeignAllocation(t, "foreign-3", "456", node1ID, resAlloc3, false, fInfo)
+		default:
+			t.Fatalf("unexpected foreign allocation key: %s", fInfo.AllocationKey)
+		}
 	}
 
 	// Test node id is missing
@@ -1470,10 +1502,13 @@ func assertForeignAllocation(t *testing.T, key, priority, nodeID string, expecte
 	assert.Assert(t, resources.Equals(resFromInfo, expectedRes))
 	assert.Equal(t, preemptable, info.Preemptable)
 	assert.Equal(t, 1, len(info.AllocationTags))
-	if info.AllocationKey == "foreign-1" {
+	switch info.AllocationKey {
+	case "foreign-1":
 		assert.Equal(t, siCommon.AllocTypeDefault, info.AllocationTags[siCommon.Foreign])
-	} else {
+	case "foreign-2":
 		assert.Equal(t, siCommon.AllocTypeStatic, info.AllocationTags[siCommon.Foreign])
+	case "foreign-3":
+		assert.Equal(t, siCommon.AllocTypeNonPreemptable, info.AllocationTags[siCommon.Foreign])
 	}
 }
 
@@ -1957,10 +1992,27 @@ func TestGetApplicationHandler(t *testing.T) {
 	err = json.Unmarshal(resp6.outputBytes, &appDao)
 	assert.NilError(t, err, unmarshalError)
 	assert.Equal(t, "app-1", appDao.ApplicationID)
-	assert.Equal(t, app.StartTime().UnixMilli(), appDao.StartTime)
 	assert.Assert(t, appSummary.ResourceUsage.EqualsDAO(appDao.ResourceHistory.ResourceUsage))
 	assert.Assert(t, appSummary.PreemptedResource.EqualsDAO(appDao.ResourceHistory.PreemptedResource))
 	assert.Assert(t, appSummary.PlaceholderResource.EqualsDAO(appDao.ResourceHistory.PlaceholderResource))
+
+	// the application has not started running: no start time in the response
+	assert.Equal(t, app.CurrentState(), objects.Accepted.String())
+	assert.Assert(t, app.StartTime().IsZero(), "start time should not be set before the application runs")
+	assert.Equal(t, int64(0), appDao.StartTime)
+	assert.Assert(t, !strings.Contains(string(resp6.outputBytes), "startTime"), "start time should be left out: %s", resp6.outputBytes)
+
+	// the application runs: the start time is reported
+	err = app.HandleApplicationEvent(objects.RunApplication)
+	assert.NilError(t, err, "application should have moved to running")
+	assert.Equal(t, app.CurrentState(), objects.Running.String())
+	resp6 = &MockResponseWriter{}
+	getApplication(resp6, req6)
+	appDao = nil
+	err = json.Unmarshal(resp6.outputBytes, &appDao)
+	assert.NilError(t, err, unmarshalError)
+	assert.Assert(t, !app.StartTime().IsZero(), "start time should be set when the application runs")
+	assert.Equal(t, app.StartTime().UnixMilli(), appDao.StartTime)
 }
 
 func TestGetApplicationPlaceholderUsedResource(t *testing.T) {
@@ -2320,6 +2372,38 @@ func TestSpecificGroupResourceUsage(t *testing.T) {
 	assert.Equal(t, errInfo.StatusCode, http.StatusBadRequest)
 }
 
+func TestWildcardGroupResourceUsage(t *testing.T) {
+	// testuser is not in othergroup: the usage is tracked by the wildcard group
+	prepareUserAndGroupContext(t, wildcardGroupLimitsConfig)
+	// prepareUserAndGroupContext hides creating a new context so make sure we clean up after use
+	defer schedulerContext.Load().Stop()
+	expected := &dao.GroupResourceUsageDAOInfo{
+		GroupName:    common.Wildcard,
+		Applications: []string{"app-1"},
+		Queues: &dao.ResourceUsageDAOInfo{
+			QueuePath:           "root",
+			ResourceUsage:       map[string]int64{"vcore": 1},
+			RunningApplications: []string{"app-1"},
+			Children: []*dao.ResourceUsageDAOInfo{
+				{
+					QueuePath:           "root.default",
+					ResourceUsage:       map[string]int64{"vcore": 1},
+					MaxResources:        map[string]int64{"cpu": 200},
+					RunningApplications: []string{"app-1"},
+				},
+			},
+		},
+	}
+	// plain and escaped wildcard
+	for _, group := range []string{common.Wildcard, url.QueryEscape(common.Wildcard)} {
+		req, err := createRequest(t, "/ws/v1/partition/default/usage/group", map[string]string{"group": group})
+		assert.NilError(t, err)
+		resp := &MockResponseWriter{}
+		getGroupResourceUsage(resp, req)
+		assertGroupExists(t, resp, expected)
+	}
+}
+
 func TestUsersAndGroupsResourceUsage(t *testing.T) {
 	prepareUserAndGroupContext(t, groupsLimitsConfig)
 	// prepareUserAndGroupContext hides creating a new context so make sure we clean up after use
@@ -2497,10 +2581,8 @@ func TestGetStream_StreamClosedByProducer(t *testing.T) {
 }
 
 func TestGetStream_NotFlusherImpl(t *testing.T) {
-	var req *http.Request
-	req, err := http.NewRequest("GET", "/ws/v1/events/stream", strings.NewReader(""))
-	assert.NilError(t, err)
-	req.RemoteAddr = "10.0.0.1:9889"
+	ev, req := initEventsAndCreateRequest(t)
+	defer ev.Stop()
 	resp := &MockResponseWriter{}
 
 	getStream(resp, req)

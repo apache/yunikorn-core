@@ -37,7 +37,7 @@ func benchmarkScheduling(b *testing.B, numNodes, numPods int) {
 	defer log.UpdateLoggingConfig(nil)
 
 	// Start all tests
-	serviceContext := entrypoint.StartAllServices()
+	serviceContext := entrypoint.StartAllServicesWithParams(false, false)
 	defer serviceContext.StopAll()
 	proxy := serviceContext.RMProxy
 

@@ -357,6 +357,12 @@ func getApplicationDAO(app *objects.Application) *dao.ApplicationDAOInfo {
 		PlaceholderResource: app.GetTrackedDAOMap("placeholderResource"),
 	}
 
+	// the start time is only set once the application runs: leave it out of the DAO before that
+	var startTime int64
+	if !app.StartTime().IsZero() {
+		startTime = app.StartTime().UnixMilli()
+	}
+
 	return &dao.ApplicationDAOInfo{
 		ApplicationID:           app.ApplicationID,
 		UsedResource:            app.GetAllocatedResource().DAOMap(),
@@ -378,7 +384,7 @@ func getApplicationDAO(app *objects.Application) *dao.ApplicationDAOInfo {
 		HasReserved:             app.HasReserved(),
 		Reservations:            app.GetReservations(),
 		MaxRequestPriority:      app.GetAskMaxPriority(),
-		StartTime:               app.StartTime().UnixMilli(),
+		StartTime:               startTime,
 		ResourceHistory:         resHistory,
 		BackoffDeadline:         common.ZeroTimeInUnixNano(app.GetBackoffDeadline()),
 	}
@@ -1193,7 +1199,8 @@ func getGroupResourceUsage(w http.ResponseWriter, r *http.Request) {
 		buildJSONErrorResponse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if !configs.GroupRegExp.MatchString(unescapedGroupName) {
+	// the wildcard group tracks the users that do not match a named group limit
+	if unescapedGroupName != common.Wildcard && !configs.GroupRegExp.MatchString(unescapedGroupName) {
 		buildJSONErrorResponse(w, InvalidGroupName, http.StatusBadRequest)
 		return
 	}

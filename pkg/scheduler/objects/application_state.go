@@ -46,6 +46,7 @@ const (
 	ExpireApplication
 	ResumeApplication
 	ReviveApplication
+	RollbackApplication
 )
 
 const (
@@ -53,7 +54,7 @@ const (
 )
 
 func (ae applicationEvent) String() string {
-	return [...]string{"runApplication", "rejectApplication", "completeApplication", "failApplication", "expireApplication", "resumeApplication", "reviveApplication"}[ae]
+	return [...]string{"runApplication", "rejectApplication", "completeApplication", "failApplication", "expireApplication", "resumeApplication", "reviveApplication", "rollbackApplication"}[ae]
 }
 
 // ----------------------------------
@@ -134,6 +135,10 @@ func eventDesc() fsm.Events {
 			Src:  []string{New.String(), Accepted.String()},
 			Dst:  Resuming.String(),
 		}, {
+			Name: RollbackApplication.String(),
+			Src:  []string{Running.String()},
+			Dst:  Accepted.String(),
+		}, {
 			Name: ExpireApplication.String(),
 			Src:  []string{Completed.String(), Failed.String(), Rejected.String()},
 			Dst:  Expired.String(),
@@ -191,7 +196,10 @@ func callbacks() fsm.Callbacks {
 		fmt.Sprintf("enter_%s", Accepted.String()): func(_ context.Context, event *fsm.Event) {
 			app := event.Args[0].(*Application) //nolint:errcheck
 			metrics.GetQueueMetrics(app.queuePath).IncQueueApplicationsAccepted()
-			metrics.GetSchedulerMetrics().IncTotalApplicationsAccepted()
+			// a rollback returns an application that was already counted as accepted
+			if event.Event != RollbackApplication.String() {
+				metrics.GetSchedulerMetrics().IncTotalApplicationsAccepted()
+			}
 		},
 		fmt.Sprintf("leave_%s", Accepted.String()): func(_ context.Context, event *fsm.Event) {
 			app := event.Args[0].(*Application) //nolint:errcheck
@@ -224,6 +232,11 @@ func callbacks() fsm.Callbacks {
 		fmt.Sprintf("leave_%s", Running.String()): func(_ context.Context, event *fsm.Event) {
 			if event.Dst != Running.String() {
 				app := event.Args[0].(*Application) //nolint:errcheck
+				// an application back in Accepted is still forming its gang and counted as running, like before it
+				// went Running: add it before the running count drops so that its slot is never free in between
+				if event.Dst == Accepted.String() {
+					app.queue.setAllocatingAccepted(app.ApplicationID)
+				}
 				app.queue.decRunningApps()
 				metrics.GetQueueMetrics(app.queuePath).DecQueueApplicationsRunning()
 				metrics.GetSchedulerMetrics().DecTotalApplicationsRunning()

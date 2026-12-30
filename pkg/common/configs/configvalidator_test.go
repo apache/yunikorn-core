@@ -321,6 +321,30 @@ func TestCheckQueueHierarchyForPlacement(t *testing.T) {
 	result, queueName = checkQueueHierarchyForPlacement(parts, false, true, queues, nil)
 	assert.Equal(t, placementOK, result)
 	assert.Equal(t, "", queueName)
+
+	// case #11 - queue names are case-insensitive, referring to an existing leaf with create = false
+	queues[0].Queues[2].Name = "Default"
+	parts = strings.Split("root.default", DOT)
+	result, queueName = checkQueueHierarchyForPlacement(parts, false, false, queues, nil)
+	assert.Equal(t, placementOK, result)
+	assert.Equal(t, "", queueName)
+
+	// case #12 - queue names are case-insensitive, referring to an existing parent with create = true
+	queues[0].Queues[0].Name = "Users"
+	parts = strings.Split("root.users", DOT)
+	result, queueName = checkQueueHierarchyForPlacement(parts, true, false, queues, nil)
+	assert.Equal(t, errQueueNotLeaf, result)
+	assert.Equal(t, "", queueName)
+
+	// case #13 - queue with child queues is a parent without the parent flag set
+	queues[0].Queues[1].Parent = false
+	parts = strings.Split("root.devs", DOT)
+	result, queueName = checkQueueHierarchyForPlacement(parts, false, true, queues, nil)
+	assert.Equal(t, placementOK, result)
+	assert.Equal(t, "", queueName)
+	result, queueName = checkQueueHierarchyForPlacement(parts, false, false, queues, nil)
+	assert.Equal(t, errQueueNotLeaf, result)
+	assert.Equal(t, "", queueName)
 }
 
 //nolint:funlen
@@ -505,6 +529,43 @@ func TestCheckPlacementRules(t *testing.T) {
 	}
 	err = checkPlacementRules(conf)
 	assert.ErrorContains(t, err, "illegal fully qualified 'fixed' rule with value root.default.leaf")
+
+	// a value that only starts with root is unqualified and nests under its parent
+	conf.PlacementRules = []PlacementRule{
+		{
+			Name:   "fixed",
+			Value:  "rootx",
+			Create: true,
+			Parent: &PlacementRule{
+				Name:  "fixed",
+				Value: "root.admins",
+			},
+		},
+	}
+	err = checkPlacementRules(conf)
+	assert.NilError(t, err)
+	path, _, _, err := getLongestStaticPath(conf.PlacementRules[0])
+	assert.NilError(t, err)
+	assert.Equal(t, "root.admins.rootx", path)
+
+	staticPathTests := []struct {
+		name     string
+		rule     PlacementRule
+		expected string
+	}{
+		{"bare root is an ordinary name", PlacementRule{Name: "fixed", Value: "root", Create: true}, "root.root"},
+		{"bare root under a qualified parent", PlacementRule{Name: "fixed", Value: "root", Create: true, Parent: &PlacementRule{Name: "fixed", Value: "root.test"}}, "root.test.root"},
+		{"value starting with root without a parent", PlacementRule{Name: "fixed", Value: "rootx", Create: true}, "root.rootx"},
+	}
+	for _, tc := range staticPathTests {
+		t.Run(tc.name, func(t *testing.T) {
+			conf.PlacementRules = []PlacementRule{tc.rule}
+			assert.NilError(t, checkPlacementRules(conf))
+			path, _, _, pathErr := getLongestStaticPath(tc.rule)
+			assert.NilError(t, pathErr)
+			assert.Equal(t, tc.expected, path)
+		})
+	}
 }
 
 func createQueueConfig() []QueueConfig {

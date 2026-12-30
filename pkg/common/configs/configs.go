@@ -19,6 +19,7 @@
 package configs
 
 import (
+	"math"
 	"time"
 
 	"github.com/apache/yunikorn-core/pkg/locking"
@@ -49,6 +50,9 @@ const (
 	DefaultMaxStreams              = uint64(100)
 	DefaultMaxStreamsPerHost       = uint64(15)
 	DefaultRESTResponseSize        = uint64(10000)
+
+	// MaxEventCapacity is the upper bound for the event request and ring buffer capacities.
+	MaxEventCapacity = math.MaxUint32
 )
 
 var ConfigContext *SchedulerConfigContext

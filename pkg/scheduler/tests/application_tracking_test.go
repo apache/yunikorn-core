@@ -358,21 +358,21 @@ func verifyAllocationAskAddedEvents(t *testing.T, events []*si.EventRecord) {
 }
 
 func verifyAllocationCancelledEvents(t *testing.T, events []*si.EventRecord) {
-	// Track resource usage for the user - decrement
-	assert.Equal(t, "testuser", events[0].ObjectID)
-	assert.Equal(t, "", events[0].Message)
-	assert.Equal(t, "root.singleleaf", events[0].ReferenceID)
-	assert.Equal(t, si.EventRecord_USERGROUP, events[0].Type)
-	assert.Equal(t, si.EventRecord_REMOVE, events[0].EventChangeType)
-	assert.Equal(t, si.EventRecord_UG_USER_RESOURCE, events[0].EventChangeDetail)
-
 	// state transition to Completing
-	assert.Equal(t, "app-1", events[1].ObjectID)
+	assert.Equal(t, "app-1", events[0].ObjectID)
+	assert.Equal(t, "", events[0].Message)
+	assert.Equal(t, "", events[0].ReferenceID)
+	assert.Equal(t, si.EventRecord_APP, events[0].Type)
+	assert.Equal(t, si.EventRecord_SET, events[0].EventChangeType)
+	assert.Equal(t, si.EventRecord_APP_COMPLETING, events[0].EventChangeDetail)
+
+	// Track resource usage for the user - decrement
+	assert.Equal(t, "testuser", events[1].ObjectID)
 	assert.Equal(t, "", events[1].Message)
-	assert.Equal(t, "", events[1].ReferenceID)
-	assert.Equal(t, si.EventRecord_APP, events[1].Type)
-	assert.Equal(t, si.EventRecord_SET, events[1].EventChangeType)
-	assert.Equal(t, si.EventRecord_APP_COMPLETING, events[1].EventChangeDetail)
+	assert.Equal(t, "root.singleleaf", events[1].ReferenceID)
+	assert.Equal(t, si.EventRecord_USERGROUP, events[1].Type)
+	assert.Equal(t, si.EventRecord_REMOVE, events[1].EventChangeType)
+	assert.Equal(t, si.EventRecord_UG_USER_RESOURCE, events[1].EventChangeDetail)
 
 	// cancel allocation
 	assert.Equal(t, "app-1", events[2].ObjectID)

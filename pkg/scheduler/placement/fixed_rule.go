@@ -33,9 +33,8 @@ import (
 )
 
 // A rule to place an application based on the queue in the configuration.
-// If the queue provided is fully qualified, starts with "root.", the parent rule is skipped and the queue is created as
-// configured. If the queue is not qualified all "." characters will be replaced and the parent rule run before making
-// the queue name fully qualified.
+// If the queue is fully qualified, "root." followed by a queue name, the parent rule is skipped and the queue is created
+// as configured. If the queue is not qualified the parent rule is run before making the queue name fully qualified.
 type fixedRule struct {
 	basicRule
 	queue     string
@@ -77,7 +76,7 @@ func (fr *fixedRule) initialise(conf configs.PlacementRule) error {
 	fr.create = conf.Create
 	fr.filter = newFilter(conf.Filter)
 	// if we have a fully qualified queue name already we should not have a parent
-	fr.qualified = strings.HasPrefix(fr.queue, configs.RootQueue)
+	fr.qualified = isQualified(fr.queue)
 	if fr.qualified && conf.Parent != nil {
 		return fmt.Errorf("cannot have a fixed queue rule with qualified queue getName and a parent rule: %v", conf)
 	}

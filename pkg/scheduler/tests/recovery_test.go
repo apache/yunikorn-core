@@ -75,7 +75,7 @@ func TestSchedulerRecovery(t *testing.T) {
 
 	// Wait pending resource of queue a and scheduler queue
 	// Both pending memory = 10 * 2 = 20;
-	waitForQueuesPendingResource(t, []*objects.Queue{queueA, rootQ}, 0, 1000)
+	waitForQueuesPendingResource(t, []*objects.Queue{queueA, rootQ}, 20, 1000)
 	waitForPendingAppResource(t, app, 20, 1000)
 
 	assert.Equal(t, app.CurrentState(), objects.Accepted.String())
@@ -227,6 +227,8 @@ func TestSchedulerRecovery2Allocations(t *testing.T) {
 	})
 
 	assert.NilError(t, err, "AllocationRequest add resources failed")
+	// the scheduling below is manual, the asks must have arrived
+	waitForPendingAppResource(t, app01, 20, 5000)
 	ms.scheduler.MultiStepSchedule(3)
 	ms.mockRM.waitForAllocations(t, 2, 1000)
 	// once we start to process allocation asks from this app, verify the state again
@@ -273,7 +275,8 @@ func TestSchedulerRecoveryWithoutAppInfo(t *testing.T) {
 	assert.Equal(t, part.GetNode("node-2:1234").GetAllocatedResource().Resources[common.Memory],
 		resources.Quantity(0))
 
-	doRecoverySetup(t, configData, ms, false, false, []string{"node-1:1234"}, true, []string{appID1}, nil)
+	// node-1 is registered already, only the app is added
+	doRecoverySetup(t, configData, ms, false, false, nil, true, []string{appID1}, nil)
 	err = ms.proxy.UpdateAllocation(&si.AllocationRequest{
 		Allocations: []*si.Allocation{
 			createAllocation("allocation-key-01", "node-1:1234", appID1, 100, 1, "", false),

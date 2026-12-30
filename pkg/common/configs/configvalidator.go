@@ -372,7 +372,8 @@ func checkQueueHierarchyForPlacement(path []string, create, hasDynamicPart bool,
 
 	var queueConf *QueueConfig
 	for _, queue := range conf {
-		if queue.Name == queueName {
+		// queue names are case-insensitive, the path is lower case
+		if strings.ToLower(queue.Name) == queueName {
 			queueConf = &queue
 			break
 		}
@@ -391,13 +392,13 @@ func checkQueueHierarchyForPlacement(path []string, create, hasDynamicPart bool,
 		if hasDynamicPart {
 			// the "fixed" rule is followed by other rules like tag, user, etc. (root.dev.<user>),
 			// which means that the "fixed" part must point to a parent
-			if queueConf.Parent {
+			if queueConf.IsParent() {
 				return placementOK, lastQueueName
 			}
 
 			return errQueueNotLeaf, lastQueueName
 		}
-		if queueConf.Parent {
+		if queueConf.IsParent() {
 			return errQueueNotLeaf, lastQueueName
 		}
 
@@ -848,7 +849,7 @@ func getLongestStaticPath(rule PlacementRule) (string, string, bool, error) {
 		}
 
 		queueName := r.Value
-		qualified := strings.HasPrefix(queueName, RootQueue)
+		qualified := strings.HasPrefix(queueName, RootQueue+DOT) && len(queueName) > len(RootQueue+DOT)
 		if qualified {
 			if staticPath != "" {
 				// error, only the first fixed rule can be fully qualified

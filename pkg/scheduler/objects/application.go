@@ -103,9 +103,10 @@ type Application struct {
 	placeholderResource *resources.TrackedResource // keep track of placeholder resource usage of the application
 
 	maxAllocatedResource *resources.Resource         // max allocated resources
-	allocatedPlaceholder *resources.Resource         // total allocated placeholder resources
+	allocatedPlaceholder *resources.Resource         // current allocated placeholder resources
 	allocations          map[string]*Allocation      // list of all satisfied allocations
 	placeholderAsk       *resources.Resource         // total placeholder request for the app (all task groups)
+	placeholderTotal     *resources.Resource         // aggregated total of placeholders allocated for the app
 	stateMachine         *fsm.FSM                    // application state machine
 	stateTimer           *time.Timer                 // timer for state time
 	execTimeout          time.Duration               // execTimeout for the application run
@@ -147,6 +148,7 @@ func NewApplication(siApp *si.AddApplicationRequest, ugi security.UserGroup, eve
 		placeholderResource:   resources.NewTrackedResource(),
 		maxAllocatedResource:  resources.NewResource(),
 		allocatedPlaceholder:  resources.NewResource(),
+		placeholderTotal:      resources.NewResource(),
 		requests:              make(map[string]*Allocation),
 		reservations:          make(map[string]*reservation),
 		allocations:           make(map[string]*Allocation),
@@ -609,6 +611,23 @@ func (sa *Application) timeoutPlaceholderProcessing() {
 			si.TerminationType_TIMEOUT,
 			"releasing pending placeholders on placeholder timeout",
 		)
+		// without allocated placeholders no release confirmation will move the state on
+		if resources.IsZero(sa.allocatedPlaceholder) && (sa.IsResuming() || sa.IsFailing()) {
+			next := RunApplication
+			if sa.IsFailing() {
+				next = FailApplication
+				// no allocation removal is left to drop the application from the user/group tracker
+				if ugm.GetUserManager().GetUserTracker(sa.user.User) != nil {
+					sa.decUserResourceUsage(resources.NewResource(), true)
+				}
+			}
+			if err := sa.HandleApplicationEvent(next); err != nil {
+				log.Log(log.SchedApplication).Warn("Application state not changed on placeholder timeout",
+					zap.String("currentState", sa.CurrentState()),
+					zap.Stringer("event", next),
+					zap.Error(err))
+			}
+		}
 	}
 	sa.clearPlaceholderTimer()
 }
@@ -737,6 +756,12 @@ func (sa *Application) removeAsksInternal(allocKey string, detail si.EventRecord
 				// time, so scanning for it here would only ever be a guaranteed full-slice miss.
 				sa.removeFromPriorities(ask.GetPriority())
 				sa.sortedRequests.remove(ask)
+				// a pending placeholder that is removed can never be replaced: track it as timed out
+				if ask.IsPlaceholder() {
+					if phData, ok := sa.placeholderData[ask.GetTaskGroup()]; ok {
+						phData.TimedOut++
+					}
+				}
 			}
 			delete(sa.requests, allocKey)
 			sa.appEvents.SendRemoveAskEvent(sa.ApplicationID, ask.allocationKey, ask.GetAllocatedResource(), detail)
@@ -1007,7 +1032,8 @@ func (sa *Application) DeallocateAsk(allocKey string) (*resources.Resource, erro
 // This is used when the shim fails to bind a pod after the core has allocated it,
 // allowing the task to be re-scheduled on a different node.
 // The application must be in Accepted or Running state for rollback to succeed.
-func (sa *Application) RollbackAllocation(allocKey string) (*resources.Resource, error) {
+// Returns the rolled back allocation.
+func (sa *Application) RollbackAllocation(allocKey string) (*Allocation, error) {
 	sa.Lock()
 	defer sa.Unlock()
 
@@ -1025,7 +1051,7 @@ func (sa *Application) RollbackAllocation(allocKey string) (*resources.Resource,
 	}
 
 	// Restore pending FIRST. This ensures hasZeroAllocations() sees pending > 0 when
-	// we later decrement allocatedResource, preventing a spurious CompleteApplication event.
+	// we later decrement allocatedResource for a non-placeholder, preventing a spurious CompleteApplication event.
 	if _, err := sa.deallocateAsk(ask); err != nil {
 		return nil, fmt.Errorf("failed to deallocate ask %s during rollback on app %s: %w", allocKey, sa.ApplicationID, err)
 	}
@@ -1034,8 +1060,33 @@ func (sa *Application) RollbackAllocation(allocKey string) (*resources.Resource,
 	ask.SetNodeID("")
 
 	res := ask.GetAllocatedResource()
-	sa.allocatedResource = resources.Sub(sa.allocatedResource, res)
-	sa.allocatedResource.Prune()
+	if ask.IsPlaceholder() {
+		// we rollback this placeholder and it will get allocated again so remove it from overall total allocated also
+		sa.placeholderTotal = resources.Sub(sa.placeholderTotal, res)
+		sa.allocatedPlaceholder = resources.Sub(sa.allocatedPlaceholder, res)
+		sa.allocatedPlaceholder.Prune()
+		// keep the placeholder timer running: its timeout covers the whole placeholder lifecycle, rollbacks included
+		if resources.IsZero(sa.allocatedPlaceholder) {
+			sa.hasPlaceholderAlloc = false
+		}
+		// without real allocations the gang is still forming: placeholder usage only grew, so the peak includes this
+		// placeholder, and a Running application got there when its last placeholder was allocated
+		if resources.IsZero(sa.allocatedResource) {
+			sa.maxAllocatedResource = resources.ComponentWiseMax(resources.Sub(sa.maxAllocatedResource, res), sa.allocatedPlaceholder)
+			sa.maxAllocatedResource.Prune()
+			if sa.IsRunning() {
+				if err := sa.HandleApplicationEvent(RollbackApplication); err != nil {
+					log.Log(log.SchedApplication).Warn("Application state not changed to Accepted while rolling back a placeholder allocation",
+						zap.String("currentState", sa.CurrentState()),
+						zap.Stringer("event", RollbackApplication),
+						zap.Error(err))
+				}
+			}
+		}
+	} else {
+		sa.allocatedResource = resources.Sub(sa.allocatedResource, res)
+		sa.allocatedResource.Prune()
+	}
 	sa.decUserResourceUsage(res, false)
 	delete(sa.allocations, allocKey)
 
@@ -1045,7 +1096,7 @@ func (sa *Application) RollbackAllocation(allocKey string) (*resources.Resource,
 		zap.String("appID", sa.ApplicationID),
 		zap.String("allocationKey", allocKey))
 
-	return res, nil
+	return ask, nil
 }
 
 func (sa *Application) allocateAsk(ask *Allocation) (*resources.Resource, error) {
@@ -2224,9 +2275,10 @@ func (sa *Application) addAllocationInternal(allocType AllocationResultType, all
 		sa.incUserResourceUsage(alloc.GetAllocatedResource())
 		sa.allocatedPlaceholder = resources.Add(sa.allocatedPlaceholder, alloc.GetAllocatedResource())
 		sa.maxAllocatedResource = resources.ComponentWiseMax(sa.allocatedPlaceholder, sa.maxAllocatedResource)
+		sa.placeholderTotal = resources.Add(sa.placeholderTotal, alloc.GetAllocatedResource())
 
 		// If there are no more placeholder to allocate we should move state
-		if resources.Equals(sa.allocatedPlaceholder, sa.placeholderAsk) {
+		if resources.Equals(sa.placeholderTotal, sa.placeholderAsk) {
 			if err := sa.HandleApplicationEvent(RunApplication); err != nil {
 				log.Log(log.SchedApplication).Error("Unexpected app state change failure while adding allocation",
 					zap.String("currentState", sa.stateMachine.Current()),
@@ -2375,33 +2427,33 @@ func (sa *Application) removeAllocationInternal(allocationKey string, releaseTyp
 		sa.allocatedPlaceholder = resources.Sub(sa.allocatedPlaceholder, alloc.GetAllocatedResource())
 		sa.allocatedPlaceholder.Prune()
 
-		// if all the placeholders are replaced, clear the placeholder timer
+		// if no placeholders are allocated, check what needs to happen
 		if resources.IsZero(sa.allocatedPlaceholder) {
-			sa.clearPlaceholderTimer()
 			sa.hasPlaceholderAlloc = false
-			if (sa.IsCompleting() && sa.stateTimer == nil) || sa.IsFailing() || sa.IsResuming() || sa.hasZeroAllocations() {
+			// we might preempt an allocated placeholder while others are still pending or have not arrived yet from the
+			// shim: do not clear the timer unless tracked equals expected. In some restart cases this might delay the
+			// timer removal but the timer handles that gracefully
+			if sa.allPlaceholdersTracked() {
+				sa.clearPlaceholderTimer()
+			}
+			eventWarning = "Application state not changed while removing a placeholder allocation"
+			switch {
+			// app was moved to failing by placeholder timeout HARD gang, no placeholder left progress state
+			case sa.IsFailing():
+				removeApp = true
+				event = FailApplication
+			// app was moved to resuming by placeholder timeout SOFT gang, no placeholder left progress state
+			case sa.IsResuming():
+				event = RunApplication
+			// nothing left allocated or pending or this is the last cleanup cycle: progress the state
+			case sa.hasZeroAllocations(), sa.IsCompleting() && sa.stateTimer == nil:
 				removeApp = true
 				event = CompleteApplication
-				if sa.IsFailing() {
-					event = FailApplication
-				}
-				if sa.IsResuming() {
-					event = RunApplication
-					removeApp = false
-				}
-				eventWarning = "Application state not changed while removing a placeholder allocation"
 			}
 		}
-		// Aggregate the resources used by this alloc to the application's resource tracker
-		sa.trackCompletedResource(alloc)
-
-		sa.decUserResourceUsage(alloc.GetAllocatedResource(), removeApp)
 	} else {
 		sa.allocatedResource = resources.Sub(sa.allocatedResource, alloc.GetAllocatedResource())
 		sa.allocatedResource.Prune()
-
-		// Aggregate the resources used by this alloc to the application's resource tracker
-		sa.trackCompletedResource(alloc)
 
 		// When the resource trackers are zero we should not expect anything to come in later.
 		if sa.hasZeroAllocations() {
@@ -2409,7 +2461,6 @@ func (sa *Application) removeAllocationInternal(allocationKey string, releaseTyp
 			event = CompleteApplication
 			eventWarning = "Application state not changed to Completing while removing an allocation"
 		}
-		sa.decUserResourceUsage(alloc.GetAllocatedResource(), removeApp)
 	}
 	if event != EventNotNeeded {
 		if err := sa.HandleApplicationEvent(event); err != nil {
@@ -2419,9 +2470,19 @@ func (sa *Application) removeAllocationInternal(allocationKey string, releaseTyp
 				zap.Error(err))
 		}
 	}
+	// Aggregate the resources used by this alloc to the application's resource tracker
+	sa.trackCompletedResource(alloc)
+
+	sa.decUserResourceUsage(alloc.GetAllocatedResource(), removeApp)
 	delete(sa.allocations, allocationKey)
 	sa.appEvents.SendRemoveAllocationEvent(sa.ApplicationID, alloc.allocationKey, alloc.GetAllocatedResource(), releaseType)
 	return alloc
+}
+
+// allPlaceholdersTracked returns true if the total of all resources that were allocated for placeholders match what was
+// requested in the shim. placeholderTotal is increased
+func (sa *Application) allPlaceholdersTracked() bool {
+	return resources.Equals(sa.placeholderAsk, sa.placeholderTotal)
 }
 
 func (sa *Application) hasZeroAllocations() bool {

@@ -187,6 +187,14 @@ func NewRecoveryQueue(parent *Queue, appQueueMapping *AppQueueMapping) (*Queue, 
 		defer queue.Unlock()
 		queue.submitACL = security.ACL{}
 		queue.sortType = policies.FifoSortPolicy
+		// the recovery queue has no quota: remove what the child template of root set
+		queue.properties = make(map[string]string)
+		queue.maxResource = nil
+		queue.guaranteedResource = nil
+		queue.maxRunningApps = 0
+		queue.updateGuaranteedResourceMetrics()
+		queue.updateMaxResourceMetrics()
+		queue.updateMaxRunningAppsMetrics()
 	}
 	return queue, err
 }
@@ -399,11 +407,7 @@ func (sq *Queue) applyConf(conf configs.QueueConfig, silence bool) (*resources.R
 		}
 	}
 	prevLeaf := sq.isLeaf
-	sq.isLeaf = !conf.Parent
-	// Make sure the parent flag is set correctly: config might expect auto parent type creation
-	if len(conf.Queues) > 0 {
-		sq.isLeaf = false
-	}
+	sq.isLeaf = !conf.IsParent()
 
 	if prevLeaf != sq.isLeaf && sq.queueEvents != nil {
 		sq.queueEvents.SendTypeChangedEvent(sq.QueuePath, sq.isLeaf)

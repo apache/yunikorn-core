@@ -77,6 +77,7 @@ partitions:
     preemption:
       enabled: false
 `
+	// longer than the reservation delay, or one ask can reserve every node in turn
 	reservationMaxTimeConfig = `
 partitions:
   - name: default
@@ -86,7 +87,7 @@ partitions:
         queues:
           - name: leaf-1
             properties:
-              reservation.max.time: 500ms
+              reservation.max.time: 3s
     preemption:
       enabled: false
 `
@@ -152,6 +153,8 @@ func TestBasicReservation(t *testing.T) {
 
 	// Check allocated resource of queue, should be 0 now
 	waitForAllocatedQueueResource(t, leafQueue, 0, 1000)
+	// the queue is updated before the app and the nodes
+	waitForAllocatedNodeResource(t, ms.scheduler.GetClusterContext(), ms.partitionName, nodes, 0, 1000)
 	mem = int(app.GetAllocatedResource().Resources[common.Memory])
 	assert.Equal(t, 0, mem, "allocated app resource not correct after app removal")
 	mem = int(ms.getNode(nodes[0]).GetAllocatedResource().Resources[common.Memory])
@@ -505,7 +508,8 @@ func TestReservationMaxTimeInSchedulingLoop(t *testing.T) {
 	assert.NilError(t, ms.addApp(smallAppID, queueName, "default"), "adding small app to scheduler failed")
 	ms.mockRM.waitForAcceptedApplication(t, smallAppID, 1000)
 	assert.NilError(t, ms.addAppRequest(smallAppID, "small", memory(1), 1), "adding small ask failed")
-	waitForAllocatedAppResource(t, ms.getApplication(smallAppID), 1, 5000)
+	// only allocated once a reservation has expired
+	waitForAllocatedAppResource(t, ms.getApplication(smallAppID), 1, 10000)
 
 	waitForAppReservations(t, gang, len(nodes), 10000)
 }

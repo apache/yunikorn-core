@@ -3172,17 +3172,15 @@ func TestTryAcquirePreemption(t *testing.T) {
 			}
 		})
 	}
-	// special case: reset time if usage below max (StrictlyGreaterThanOrEqualsOnlyExisting clears the start time)
+	// start time is preserved when usage drops below/equals max or when in-flight preempting covers the excess.
 	usageNotMatchingMaxQueue.quotaPreemptionStartTime = time.Now().Add(time.Hour)
 	assert.Assert(t, !usageNotMatchingMaxQueue.tryAcquirePreemption(), "preemption should not be triggered")
-	assert.Assert(t, usageNotMatchingMaxQueue.quotaPreemptionStartTime.IsZero(), "start time should be reset")
+	assert.Assert(t, !usageNotMatchingMaxQueue.quotaPreemptionStartTime.IsZero(), "start time must remain set when usage does not match max")
 
-	// start time is also cleared when usage equals max (within-quota side effect check).
 	usageEqualsMaxQueue.quotaPreemptionStartTime = time.Now()
 	assert.Assert(t, !usageEqualsMaxQueue.tryAcquirePreemption(), "preemption must not fire when usage equals max")
-	assert.Assert(t, usageEqualsMaxQueue.quotaPreemptionStartTime.IsZero(), "start time must be cleared when usage equals max")
+	assert.Assert(t, !usageEqualsMaxQueue.quotaPreemptionStartTime.IsZero(), "start time must remain set when usage equals max")
 
-	// start time must NOT be cleared when only in-flight preempting resources cover the excess.
 	preemptingCoversExcessQueue.quotaPreemptionStartTime = time.Now()
 	assert.Assert(t, !preemptingCoversExcessQueue.tryAcquirePreemption(), "preemption must not fire when preempting covers excess")
 	assert.Assert(t, !preemptingCoversExcessQueue.quotaPreemptionStartTime.IsZero(), "start time must remain set when only preempting covers excess")

@@ -531,6 +531,21 @@ func (pc *PartitionContext) getOrReviveApplication(appID string) *objects.Applic
 	return pc.reviveCompletedApplication(appID)
 }
 
+// addWithRevive adds the allocation to the application using the add function passed in. If the application
+// completed and lost its queue since the caller looked it up, a new lookup revives the application and the
+// add is retried once. Returns the application the allocation was added to, which must be used from then on.
+// NOTE: this is a lock free call. It must NOT be called holding the PartitionContext lock.
+func (pc *PartitionContext) addWithRevive(app *objects.Application, alloc *objects.Allocation, add func(*objects.Application, *objects.Allocation) error) (*objects.Application, error) {
+	err := add(app, alloc)
+	if !errors.Is(err, common.ErrorAppWithoutQueue) {
+		return app, err
+	}
+	if app = pc.getOrReviveApplication(alloc.GetApplicationID()); app == nil {
+		return nil, err
+	}
+	return app, add(app, alloc)
+}
+
 // reviveCompletedApplication moves the most recently completed generation of appID back into the
 // active application list and re-attaches its queue.
 func (pc *PartitionContext) reviveCompletedApplication(appID string) *objects.Application {
@@ -1386,14 +1401,7 @@ func (pc *PartitionContext) UpdateAllocation(alloc *objects.Allocation) (bool, b
 				zap.String("appID", applicationID),
 				zap.String("allocationKey", allocationKey))
 
-			err := app.AddAllocationAsk(alloc)
-			if errors.Is(err, common.ErrorAppWithoutQueue) {
-				// completed since the lookup: a new lookup revives the application
-				if app = pc.getOrReviveApplication(applicationID); app != nil {
-					err = app.AddAllocationAsk(alloc)
-				}
-			}
-			if err != nil {
+			if _, err := pc.addWithRevive(app, alloc, (*objects.Application).AddAllocationAsk); err != nil {
 				log.Log(log.SchedPartition).Info("failed to add request",
 					zap.String("partitionName", pc.Name),
 					zap.String("appID", applicationID),
@@ -1416,14 +1424,8 @@ func (pc *PartitionContext) UpdateAllocation(alloc *objects.Allocation) (bool, b
 			zap.String("allocationKey", allocationKey))
 
 		// pins the application in a runnable state before anything is charged to it
-		err := app.RecoverAllocationAsk(alloc)
-		if errors.Is(err, common.ErrorAppWithoutQueue) {
-			// completed since the lookup: a new lookup revives the application
-			if app = pc.getOrReviveApplication(applicationID); app != nil {
-				err = app.RecoverAllocationAsk(alloc)
-			}
-		}
-		if err != nil {
+		var err error
+		if app, err = pc.addWithRevive(app, alloc, (*objects.Application).RecoverAllocationAsk); err != nil {
 			metrics.GetSchedulerMetrics().IncSchedulingError()
 			return false, false, err
 		}

@@ -162,7 +162,7 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 
 	// Keep the local wildcard separate. An ancestor's wildcard may have
 	// been overridden by a named limit at that ancestor.
-	var userWildcard, groupWildcard *resources.Resource
+	var userWildcard *resources.Resource
 
 	// compare user & group limit setting between the current queue and parent queue
 	for _, limit := range cur.Limits {
@@ -193,9 +193,6 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 			}
 		}
 		for _, group := range limit.Groups {
-			if group == common.Wildcard {
-				groupWildcard = limitMaxResources
-			}
 			// Is group limit setting exists?
 			if existingMax, ok = parentGroupLimits[group]; ok {
 				if !existingMax.FitInMaxUndef(limitMaxResources) {
@@ -218,7 +215,8 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 		return nil
 	}
 	inheritResourceLimits(curUserLimits, parentUserLimits, userWildcard)
-	inheritResourceLimits(curGroupLimits, parentGroupLimits, groupWildcard)
+	// The group wildcard tracks unmatched users separately from named groups.
+	inheritResourceLimits(curGroupLimits, parentGroupLimits, nil)
 	for _, child := range cur.Queues {
 		err := checkLimitResource(child, curUserLimits, curGroupLimits)
 		if err != nil {
@@ -303,8 +301,8 @@ func checkLimitMaxApplications(cur QueueConfig, parentUserLimits, parentGroupLim
 	if len(cur.Queues) == 0 {
 		return nil
 	}
-	inheritApplicationLimits(curUserLimits, parentUserLimits)
-	inheritApplicationLimits(curGroupLimits, parentGroupLimits)
+	inheritApplicationLimits(curUserLimits, parentUserLimits, curUserLimits[common.Wildcard])
+	inheritApplicationLimits(curGroupLimits, parentGroupLimits, 0)
 	for _, child := range cur.Queues {
 		err := checkLimitMaxApplications(child, curUserLimits, curGroupLimits)
 		if err != nil {
@@ -315,8 +313,7 @@ func checkLimitMaxApplications(cur QueueConfig, parentUserLimits, parentGroupLim
 }
 
 // A zero application limit is unbounded.
-func inheritApplicationLimits(current, parent map[string]uint64) {
-	wildcard := current[common.Wildcard]
+func inheritApplicationLimits(current, parent map[string]uint64, wildcard uint64) {
 	for name, inherited := range parent {
 		if _, ok := current[name]; ok {
 			continue

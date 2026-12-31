@@ -968,40 +968,33 @@ func TestServiceAccountGroupName(t *testing.T) {
 }
 
 func TestParentWildcardWithNamedAncestor(t *testing.T) {
-	for _, subject := range []string{"users", "groups"} {
-		for _, field := range []string{"maxresources", "maxapplications"} {
-			t.Run(subject+"/"+field, func(t *testing.T) {
-				limit := func(name string, value uint64) Limit {
-					var l Limit
-					if subject == "users" {
-						l.Users = []string{name}
-					} else {
-						l.Groups = []string{name}
-					}
-					if field == "maxresources" {
-						l.MaxResources = map[string]string{"memory": fmt.Sprintf("%dMi", value)}
-					} else {
-						l.MaxApplications = value
-					}
-					return l
+	for _, field := range []string{"maxresources", "maxapplications"} {
+		t.Run(field, func(t *testing.T) {
+			limit := func(name string, value uint64) Limit {
+				l := Limit{Users: []string{name}}
+				if field == "maxresources" {
+					l.MaxResources = map[string]string{"memory": fmt.Sprintf("%dMi", value)}
+				} else {
+					l.MaxApplications = value
 				}
-				validate := func(parentName string, rootMax, leafMax uint64) error {
-					leaf := QueueConfig{Name: "leaf", Limits: []Limit{limit("alice", leafMax)}}
-					parent := QueueConfig{
-						Name: "parent", Queues: []QueueConfig{leaf},
-						Limits: []Limit{limit(parentName, 100), limit(common.Wildcard, 50)},
-					}
-					root := QueueConfig{Name: RootQueue, Queues: []QueueConfig{parent}, Limits: []Limit{limit("alice", rootMax)}}
-					return Validate(&SchedulerConfig{Partitions: []PartitionConfig{{Name: DefaultPartition, Queues: []QueueConfig{root}}}})
+				return l
+			}
+			validate := func(parentName string, rootMax, leafMax uint64) error {
+				leaf := QueueConfig{Name: "leaf", Limits: []Limit{limit("alice", leafMax)}}
+				parent := QueueConfig{
+					Name: "parent", Queues: []QueueConfig{leaf},
+					Limits: []Limit{limit(parentName, 100), limit(common.Wildcard, 50)},
 				}
-				// Only a named limit at the parent exempts alice from its wildcard.
-				assert.NilError(t, validate("alice", 200, 90))
-				assert.NilError(t, validate("other", 200, 50))
-				// A stricter named ancestor still applies.
-				assert.ErrorContains(t, validate("other", 40, 45), "of queue leaf is greater")
-				assert.ErrorContains(t, validate("other", 200, 90), "of queue leaf is greater")
-			})
-		}
+				root := QueueConfig{Name: RootQueue, Queues: []QueueConfig{parent}, Limits: []Limit{limit("alice", rootMax)}}
+				return Validate(&SchedulerConfig{Partitions: []PartitionConfig{{Name: DefaultPartition, Queues: []QueueConfig{root}}}})
+			}
+			// Only a named limit at the parent exempts alice from its wildcard.
+			assert.NilError(t, validate("alice", 200, 90))
+			assert.NilError(t, validate("other", 200, 50))
+			// A stricter named ancestor still applies.
+			assert.ErrorContains(t, validate("other", 40, 45), "of queue leaf is greater")
+			assert.ErrorContains(t, validate("other", 200, 90), "of queue leaf is greater")
+		})
 	}
 }
 

@@ -1393,8 +1393,8 @@ func (sq *Queue) TryIncAllocatedResource(alloc *resources.Resource) error {
 }
 
 // IncAllocatedResource increments the allocated resources for this queue (recursively). No queue limits are checked.
-// In case any quota preemption already scheduled or any quota preemption delay is configured, set the same delay again
-// so that any usage overflow over the max quota caused by alloc would be brought down when the delay expires.
+// If quota preemption is enabled and configured but no start time is currently set, start the configured delay
+// so that any usage overflow over the max quota caused by alloc will be brought down when the delay expires.
 func (sq *Queue) IncAllocatedResource(alloc *resources.Resource, isQuotaPreemptionEnabled bool) {
 	// fall through if nil
 	if sq == nil {

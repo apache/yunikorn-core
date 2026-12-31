@@ -1455,8 +1455,8 @@ func (pc *PartitionContext) UpdateAllocation(alloc *objects.Allocation) (bool, b
 	if !resources.IsZero(delta) && !resources.IsZero(newResource) {
 		// resources have changed, update them on application, which also handles queue and user tracker updates
 		// Increase the queue resource usage at any cost even if changed (+ve) resources put up the usage over the max resources.
-		// In case quota preemption set but not completed, usage would be brought down as part of enforcement through preemption when the already set delay expires.
-		// In case quota preemption set and completed already, configured delay would be set again and
+		// In case quota preemption start time is still set (not completed or dropped back on its own), usage is brought down when that existing timer expires (or immediately if already expired).
+		// In case quota preemption start time was cleared after preemption completed, the configured delay is set again and
 		// usage would be brought down when the newly set delay expires.
 		if err := app.UpdateAllocationResources(alloc, pc.IsQuotaPreemptionEnabled()); err != nil {
 			metrics.GetSchedulerMetrics().IncSchedulingError()

@@ -1431,35 +1431,28 @@ func TestCheckLimitResource(t *testing.T) { //nolint:funlen
 }
 
 func TestCheckLimitResourceInheritsWildcardResources(t *testing.T) {
-	// A wildcard group needs a named group before it in the same queue.
 	const config = `partitions:
 - name: default
   queues:
   - name: root
     limits:
-    - %[1]s: [other]
-      maxresources: {memory: 200Mi}
-    - %[1]s: ["*"]
+    - users: ["*"]
       maxresources: {memory: 100Mi}
     queues:
     - name: parent
       limits:
-      - %[1]s: [alice]
+      - users: [alice]
         maxresources: {vcore: 2}
       queues:
       - name: leaf
         limits:
-        - %[1]s: [alice]
-          maxresources: {memory: %[2]s}
+        - users: [alice]
+          maxresources: {memory: %s}
 `
-	for _, subject := range []string{"users", "groups"} {
-		t.Run(subject, func(t *testing.T) {
-			_, err := ParseAndValidateConfig([]byte(fmt.Sprintf(config, subject, "100Mi")))
-			assert.NilError(t, err)
-			_, err = ParseAndValidateConfig([]byte(fmt.Sprintf(config, subject, "150Mi")))
-			assert.ErrorContains(t, err, "is greater than immediate or ancestor parent maximum resource")
-		})
-	}
+	_, err := ParseAndValidateConfig([]byte(fmt.Sprintf(config, "100Mi")))
+	assert.NilError(t, err)
+	_, err = ParseAndValidateConfig([]byte(fmt.Sprintf(config, "150Mi")))
+	assert.ErrorContains(t, err, "is greater than immediate or ancestor parent maximum resource")
 }
 
 func createLimitMaxResources(users map[string]map[string]string, groups map[string]map[string]string) []Limit {

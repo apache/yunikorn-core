@@ -309,6 +309,52 @@ func TestSortQueuesKnownOrder(t *testing.T) {
 	}
 }
 
+// sortQueues relies on a stable sort to keep the input order for queues that tie. Twenty queues, more than
+// sort.Slice sorts by insertion, have the same share and two priorities in turn. The pending of every pair
+// crosses, so neither queue is strictly larger and pending does not break the tie either.
+func TestSortQueuesStableTies(t *testing.T) {
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err, "queue create failed")
+
+	const count = 20
+	usage := make([]int64, count)
+	limit := make([]int64, count)
+	for i := range count {
+		usage[i] = 50
+		limit[i] = 100
+	}
+	queues := createQueuesWithFairMax(t, root, usage, limit)
+	var high, low []string
+	for i := range queues {
+		queues[i].pending = resources.NewResourceFromMap(map[string]resources.Quantity{
+			"vcore": resources.Quantity(1 + i), "memory": resources.Quantity(count - i)})
+		if i%2 == 0 {
+			queues[i].priority = 1
+			low = append(low, queues[i].queue.Name)
+		} else {
+			queues[i].priority = 2
+			high = append(high, queues[i].queue.Name)
+		}
+	}
+	expected := strings.Join(slices.Concat(high, low), ",")
+
+	tests := []struct {
+		name             string
+		sortType         policies.SortPolicy
+		considerPriority bool
+	}{
+		{"fair", policies.FairSortPolicy, false},
+		{"fair and priority", policies.FairSortPolicy, true},
+		{"fifo and priority", policies.FifoSortPolicy, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sorted := sortQueue(slices.Clone(queues), tt.sortType, tt.considerPriority)
+			assert.Equal(t, expected, queueNames(sorted))
+		})
+	}
+}
+
 func BenchmarkSortQueues(b *testing.B) {
 	for _, state := range []string{"shares-differ", "idle", "sparse"} {
 		for _, count := range []int{1000, 5000, 10000} {

@@ -120,6 +120,7 @@ func runPredicateChecks(plugin api.ResourceManagerCallback, args *si.PreemptionP
 		result.success = response.GetSuccess()
 		if result.success {
 			result.index = int(response.GetIndex())
+			result.victimAllocationKeys = response.GetVictimAllocationKeys()
 		} else {
 			log.Log(log.SchedPreemption).Debug("Preemption predicate check failed",
 				zap.String("AllocationKey", args.AllocationKey),

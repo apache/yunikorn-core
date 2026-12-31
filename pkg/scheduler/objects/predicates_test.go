@@ -23,6 +23,7 @@ import (
 
 	"gotest.tools/v3/assert"
 
+	"github.com/apache/yunikorn-core/pkg/mock"
 	"github.com/apache/yunikorn-scheduler-interface/lib/go/si"
 )
 
@@ -236,6 +237,158 @@ func TestPredicateCheckResult_PopulateVictims(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSolutionScoring_VictimAllocationKeys(t *testing.T) {
+	alloc0 := newAllocationAll("alloc-0", appID1, nodeID1, "", nil, false, 0) // originator
+	alloc0.originator = true
+	alloc0.allowPreemptSelf = true
+	alloc1 := newAllocationAll("alloc-1", appID1, nodeID1, "", nil, false, 0) // regular
+	alloc1.allowPreemptSelf = true
+	alloc2 := newAllocationAll("alloc-2", appID1, nodeID1, "", nil, false, 0) // opted-out
+	alloc2.allowPreemptSelf = false
+	alloc3 := newAllocationAll("alloc-3", appID1, nodeID1, "", nil, false, 0) // regular
+	alloc3.allowPreemptSelf = true
+	victimsByNode := map[string][]*Allocation{
+		nodeID1: {alloc0, alloc1, alloc2, alloc3},
+	}
+
+	tests := []struct {
+		name string
+		pcr  *predicateCheckResult
+		want uint64
+	}{
+		{
+			name: "reprieves originator and opted-out pods leaving single regular victim",
+			pcr: &predicateCheckResult{
+				nodeID:               nodeID1,
+				success:              true,
+				index:                3,
+				victimAllocationKeys: []string{"alloc-3"},
+			},
+			want: 1,
+		},
+		{
+			name: "non-contiguous subset includes opted-out penalty only for selected victim",
+			pcr: &predicateCheckResult{
+				nodeID:               nodeID1,
+				success:              true,
+				index:                3,
+				victimAllocationKeys: []string{"alloc-1", "alloc-2"},
+			},
+			want: scoreNoPreempt + 2,
+		},
+		{
+			name: "unknown key returns scoreUnfit",
+			pcr: &predicateCheckResult{
+				nodeID:               nodeID1,
+				success:              true,
+				index:                3,
+				victimAllocationKeys: []string{"alloc-3", "alloc-missing"},
+			},
+			want: scoreUnfit,
+		},
+		{
+			name: "empty keys falls back to index range",
+			pcr: &predicateCheckResult{
+				nodeID:  nodeID1,
+				success: true,
+				index:   2,
+			},
+			want: scoreOriginator + scoreNoPreempt + 3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.pcr.getSolutionScore(victimsByNode))
+		})
+	}
+}
+
+func TestPredicateCheckResult_PopulateVictims_VictimAllocationKeys(t *testing.T) {
+	alloc0 := newAllocationAll("alloc-0", appID1, nodeID1, "", nil, false, 0)
+	alloc1 := newAllocationAll("alloc-1", appID1, nodeID1, "", nil, false, 0)
+	alloc2 := newAllocationAll("alloc-2", appID1, nodeID1, "", nil, false, 0)
+	alloc3 := newAllocationAll("alloc-3", appID1, nodeID1, "", nil, false, 0)
+	victimsByNode := map[string][]*Allocation{
+		nodeID1: {alloc0, alloc1, alloc2, alloc3},
+	}
+
+	tests := []struct {
+		name        string
+		pcr         *predicateCheckResult
+		wantKeys    []string
+		wantSuccess bool
+		wantIndex   int
+	}{
+		{
+			name: "non-contiguous subset preserves original order regardless of input key order",
+			pcr: &predicateCheckResult{
+				nodeID:               nodeID1,
+				success:              true,
+				index:                3,
+				victimAllocationKeys: []string{"alloc-3", "alloc-1"},
+			},
+			wantKeys:    []string{"alloc-1", "alloc-3"},
+			wantSuccess: true,
+			wantIndex:   3,
+		},
+		{
+			name: "unknown key marks result unsuccessful",
+			pcr: &predicateCheckResult{
+				nodeID:               nodeID1,
+				success:              true,
+				index:                3,
+				victimAllocationKeys: []string{"alloc-1", "alloc-missing"},
+			},
+			wantKeys:    []string{},
+			wantSuccess: false,
+			wantIndex:   -1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.pcr.populateVictims(victimsByNode)
+			assert.Equal(t, tt.wantSuccess, tt.pcr.success)
+			assert.Equal(t, tt.wantIndex, tt.pcr.index)
+			gotKeys := make([]string, 0, len(tt.pcr.victims))
+			for _, v := range tt.pcr.victims {
+				gotKeys = append(gotKeys, v.GetAllocationKey())
+			}
+			assert.DeepEqual(t, tt.wantKeys, gotKeys)
+		})
+	}
+}
+
+type staticPreemptionPlugin struct {
+	mock.ResourceManagerCallback
+	response *si.PreemptionPredicatesResponse
+}
+
+func (p *staticPreemptionPlugin) PreemptionPredicates(_ *si.PreemptionPredicatesArgs) *si.PreemptionPredicatesResponse {
+	return p.response
+}
+
+func TestRunPredicateChecks_StoresVictimAllocationKeys(t *testing.T) {
+	plugin := &staticPreemptionPlugin{
+		response: &si.PreemptionPredicatesResponse{
+			Success:              true,
+			Index:                3,
+			VictimAllocationKeys: []string{"alloc-1", "alloc-3"},
+		},
+	}
+	args := &si.PreemptionPredicatesArgs{
+		AllocationKey:         "ask-1",
+		NodeID:                nodeID1,
+		PreemptAllocationKeys: []string{"alloc-0", "alloc-1", "alloc-2", "alloc-3"},
+		StartIndex:            0,
+	}
+	result := runPredicateChecks(plugin, args)
+	assert.Assert(t, result.success)
+	assert.Equal(t, 3, result.index)
+	assert.DeepEqual(t, []string{"alloc-1", "alloc-3"}, result.victimAllocationKeys)
 }
 
 func scoreMap(nodeID string, orig, self []bool) map[string][]*Allocation {

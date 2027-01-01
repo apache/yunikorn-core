@@ -25,6 +25,8 @@ import (
 
 	"github.com/apache/yunikorn-core/pkg/common/resources"
 	evtMock "github.com/apache/yunikorn-core/pkg/events/mock"
+	"github.com/apache/yunikorn-core/pkg/mock"
+	"github.com/apache/yunikorn-core/pkg/plugins"
 	"github.com/apache/yunikorn-core/pkg/rmproxy/rmevent"
 	schedEvt "github.com/apache/yunikorn-core/pkg/scheduler/objects/events"
 	siCommon "github.com/apache/yunikorn-scheduler-interface/lib/go/common"
@@ -432,4 +434,114 @@ func verifyFilterResult(t *testing.T, totalAllocations, requiredNodeAllocations,
 	assert.Equal(t, higherPriorityAllocations, result.higherPriorityAllocations)
 	assert.Equal(t, alreadyPreemptedAllocations, result.alreadyPreemptedAllocations)
 	assert.Equal(t, releasedPhAllocations, result.releasedPhAllocations)
+}
+
+type releaseOnPreemptionPredicatePlugin struct {
+	mock.ResourceManagerCallback
+	index     int32
+	onPreempt func()
+}
+
+func (p *releaseOnPreemptionPredicatePlugin) PreemptionPredicates(_ *si.PreemptionPredicatesArgs) *si.PreemptionPredicatesResponse {
+	p.onPreempt()
+	return &si.PreemptionPredicatesResponse{
+		Success: true,
+		Index:   p.index,
+	}
+}
+
+func TestRequiredNodePreemptionReleasedVictims(t *testing.T) {
+	tests := []struct {
+		name              string
+		releaseKeys       []string
+		wantTriggered     bool
+		wantRMEventCount  int
+		wantReleasedKeys  []string
+		wantAskEventCount int
+		wantPreempting    resources.Quantity
+		wantPreempted     map[string]bool
+	}{
+		{
+			name:              "all victims already released before MarkPreempted",
+			releaseKeys:       []string{"victim-1", "victim-2"},
+			wantTriggered:     false,
+			wantRMEventCount:  0,
+			wantReleasedKeys:  []string{},
+			wantAskEventCount: 0,
+			wantPreempting:    0,
+			wantPreempted:     map[string]bool{"victim-1": false, "victim-2": false},
+		},
+		{
+			name:              "one victim already released before MarkPreempted",
+			releaseKeys:       []string{"victim-1"},
+			wantTriggered:     true,
+			wantRMEventCount:  1,
+			wantReleasedKeys:  []string{"victim-2"},
+			wantAskEventCount: 1,
+			wantPreempting:    5,
+			wantPreempted:     map[string]bool{"victim-1": false, "victim-2": true},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			node := newNode("node", map[string]resources.Quantity{"first": 10})
+			appQueueMapping := NewAppQueueMapping()
+			rootQ, err := createRootQueue(map[string]string{"first": "10"})
+			assert.NilError(t, err)
+			queue, err := createManagedQueueWithAppQueueMapping(rootQ, "default", false,
+				map[string]string{"first": "10"}, appQueueMapping)
+			assert.NilError(t, err)
+			app := newApplication("app", "default", "root.default")
+			app.SetQueue(queue)
+			appQueueMapping.AddAppQueueMapping(app.ApplicationID, queue)
+			var releaseEvents []*rmevent.RMReleaseAllocationEvent
+			app.rmEventHandler = &mockAppEventHandler{callback: func(ev interface{}) {
+				releaseEvent, ok := ev.(*rmevent.RMReleaseAllocationEvent)
+				assert.Assert(t, ok, "unexpected event type: %T", ev)
+				releaseEvents = append(releaseEvents, releaseEvent)
+			}}
+			eventSystem := evtMock.NewEventSystem()
+			victimResource := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+			victimsByKey := make(map[string]*Allocation)
+			for _, key := range []string{"victim-1", "victim-2"} {
+				victim := newAllocationWithKey(key, app.ApplicationID, node.NodeID, victimResource)
+				victim.askEvents = schedEvt.NewAskEvents(eventSystem)
+				assert.Assert(t, node.TryAddAllocation(victim))
+				victimsByKey[key] = victim
+			}
+			plugin := &releaseOnPreemptionPredicatePlugin{
+				index: 1,
+				onPreempt: func() {
+					for _, key := range tc.releaseKeys {
+						assert.NilError(t, victimsByKey[key].SetReleased(true))
+					}
+				},
+			}
+			plugins.RegisterSchedulerPlugin(plugin)
+			defer plugins.UnregisterSchedulerPlugins()
+
+			requiredAsk := newAllocationAskPriority("ask", app.ApplicationID,
+				resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}), 10)
+			requiredAsk.requiredNode = node.NodeID
+
+			NewRequiredNodePreemptor(node, requiredAsk, app).tryPreemption()
+
+			assert.Equal(t, tc.wantTriggered, requiredAsk.HasTriggeredPreemption())
+			assert.Equal(t, tc.wantRMEventCount, len(releaseEvents))
+			gotKeys := make([]string, 0)
+			for _, ev := range releaseEvents {
+				for _, rel := range ev.ReleasedAllocations {
+					gotKeys = append(gotKeys, rel.AllocationKey)
+				}
+			}
+			assert.DeepEqual(t, tc.wantReleasedKeys, gotKeys)
+			assert.Equal(t, tc.wantAskEventCount, len(eventSystem.Events))
+			expectedPreempting := resources.NewResourceFromMap(map[string]resources.Quantity{"first": tc.wantPreempting})
+			assert.Assert(t, resources.Equals(expectedPreempting, queue.GetPreemptingResource()))
+			for key, wantPreempted := range tc.wantPreempted {
+				assert.Equal(t, wantPreempted, victimsByKey[key].IsPreempted(), "victim %s preempted mismatch", key)
+			}
+		})
+	}
 }

@@ -37,28 +37,20 @@ func TestQTIncreaseTrackedResource(t *testing.T) {
 	GetUserManager()
 	queueTracker := newQueueTracker("", "root", user, nil)
 	usage1, err := resources.NewResourceFromConf(map[string]string{"mem": "10M", "vcore": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage1)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	queueTracker.increaseTrackedResource(strings.Split(queuePath1, configs.DOT), TestApp1, user, usage1, nil)
 
 	usage2, err := resources.NewResourceFromConf(map[string]string{"mem": "20M", "vcore": "20"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage2)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	queueTracker.increaseTrackedResource(strings.Split(queuePath2, configs.DOT), TestApp2, user, usage2, nil)
 
 	usage3, err := resources.NewResourceFromConf(map[string]string{"mem": "30M", "vcore": "30"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	queueTracker.increaseTrackedResource(strings.Split(queuePath3, configs.DOT), TestApp3, user, usage3, nil)
 
 	usage4, err := resources.NewResourceFromConf(map[string]string{"mem": "20M", "vcore": "20"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	queueTracker.increaseTrackedResource(strings.Split(queuePath4, configs.DOT), TestApp4, user, usage4, nil)
 	actualResources := queueTracker.getUsedResources()
 
@@ -78,17 +70,13 @@ func TestQTDecreaseTrackedResource(t *testing.T) {
 	GetUserManager()
 	queueTracker := newQueueTracker("", "root", user, nil)
 	usage1, err := resources.NewResourceFromConf(map[string]string{"mem": "70M", "vcore": "70"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage1)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	queueTracker.increaseTrackedResource(strings.Split(queuePath1, configs.DOT), TestApp1, user, usage1, nil)
 	assert.Equal(t, 1, len(queueTracker.runningApplications))
 
 	usage2, err := resources.NewResourceFromConf(map[string]string{"mem": "20M", "vcore": "20"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage2)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	queueTracker.increaseTrackedResource(strings.Split(queuePath2, configs.DOT), TestApp2, user, usage2, nil)
 	actualResources := queueTracker.getUsedResources()
 
@@ -99,9 +87,7 @@ func TestQTDecreaseTrackedResource(t *testing.T) {
 	assert.Equal(t, "map[mem:20000000 vcore:20000]", actualResources["root.parent.child2"].String(), "wrong resource")
 
 	usage3, err := resources.NewResourceFromConf(map[string]string{"mem": "10M", "vcore": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	removeQT := queueTracker.decreaseTrackedResource(strings.Split(queuePath1, configs.DOT), TestApp1, usage3, false)
 	assert.Equal(t, removeQT, false, "wrong remove queue tracker value")
@@ -117,9 +103,7 @@ func TestQTDecreaseTrackedResource(t *testing.T) {
 	assert.Equal(t, len(queueTracker.childQueueTrackers["parent"].childQueueTrackers), 2)
 
 	usage4, err := resources.NewResourceFromConf(map[string]string{"mem": "60M", "vcore": "60"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	removeQT = queueTracker.decreaseTrackedResource(strings.Split(queuePath1, configs.DOT), TestApp1, usage4, true)
 	assert.Equal(t, 1, len(queueTracker.runningApplications))
 	assert.Equal(t, removeQT, false, "wrong remove queue tracker value")
@@ -127,9 +111,7 @@ func TestQTDecreaseTrackedResource(t *testing.T) {
 	assert.Equal(t, len(queueTracker.childQueueTrackers["parent"].childQueueTrackers), 1)
 
 	usage5, err := resources.NewResourceFromConf(map[string]string{"mem": "10M", "vcore": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage5)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	removeQT = queueTracker.decreaseTrackedResource(strings.Split(queuePath2, configs.DOT), TestApp2, usage5, true)
 	assert.Equal(t, 0, len(queueTracker.runningApplications))
 	// Make sure all childQueueTracker cleaned
@@ -141,9 +123,7 @@ func TestQTDecreaseTrackedResource(t *testing.T) {
 	assert.Equal(t, 1, len(queueTracker.runningApplications))
 
 	usage2, err = resources.NewResourceFromConf(map[string]string{"mem": "20M", "vcore": "20"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage2)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	queueTracker.increaseTrackedResource([]string{"root", "parent"}, TestApp2, user, usage2, nil)
 
 	// no child queue
@@ -163,9 +143,7 @@ func TestQTQuotaEnforcement(t *testing.T) {
 	queueTracker := newQueueTracker("", "root", user, nil)
 
 	usage1, err := resources.NewResourceFromConf(map[string]string{"mem": "10M", "vcore": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage1)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	queueTracker.maxResources = resources.Multiply(usage1, 6)
 	queueTracker.maxRunningApps = 6

@@ -937,9 +937,8 @@ func (pc *PartitionContext) removeNodeAllocations(node *objects.Node) ([]*object
 				zap.String("appID", alloc.GetApplicationID()),
 				zap.Error(err))
 		}
-		// remove preempted resources
-		if alloc.IsPreempted() {
-			queue.DecPreemptingResource(alloc.GetAllocatedResource())
+		if charge := alloc.TakePreemptingResource(); charge != nil {
+			queue.DecPreemptingResource(charge)
 		}
 		if alloc.IsPlaceholder() {
 			pc.decPhAllocationCount(1)
@@ -1569,13 +1568,7 @@ func (pc *PartitionContext) getOrStoreForeignAlloc(alloc *objects.Allocation) bo
 	defer pc.Unlock()
 	allocKey := alloc.GetAllocationKey()
 	existing := pc.foreignAllocs[allocKey]
-	if existing != nil && existing.IsPreempted() {
-		if err := alloc.MarkPreempted(); err != nil {
-			log.Log(log.SchedPartition).Debug("failed to preserve preempted state on foreign allocation update",
-				zap.String("allocationKey", allocKey),
-				zap.Error(err))
-		}
-	}
+	alloc.InheritForeignPreemption(existing)
 	pc.foreignAllocs[allocKey] = alloc
 	return existing != nil
 }
@@ -1700,6 +1693,7 @@ func (pc *PartitionContext) removeAllocation(release *si.AllocationRelease) ([]*
 	var confirmed *objects.Allocation
 	// for each allocation to release, update the node and queue.
 	for _, alloc := range released {
+		totalPreempting.AddTo(alloc.TakePreemptingResource())
 		node := pc.GetNode(alloc.GetNodeID())
 		if node == nil {
 			log.Log(log.SchedPartition).Warn("node not found while releasing allocation",
@@ -1717,9 +1711,6 @@ func (pc *PartitionContext) removeAllocation(release *si.AllocationRelease) ([]*
 				zap.String("nodeID", alloc.GetNodeID()),
 				zap.String("allocationKey", alloc.GetAllocationKey()))
 		}
-		if alloc.IsPreempted() {
-			totalPreempting.AddTo(alloc.GetAllocatedResource())
-		}
 	}
 
 	if resources.StrictlyGreaterThanZero(total) {
@@ -1730,7 +1721,8 @@ func (pc *PartitionContext) removeAllocation(release *si.AllocationRelease) ([]*
 				zap.Error(err))
 		}
 	}
-	if resources.StrictlyGreaterThanZero(totalPreempting) {
+
+	if !resources.IsZero(totalPreempting) {
 		queue.DecPreemptingResource(totalPreempting)
 	}
 
@@ -1808,7 +1800,6 @@ func (pc *PartitionContext) replacePlaceholderOnNode(alloc *objects.Allocation, 
 // so the core can re-schedule it on a different node.
 // NOTE: this is a lock free call. It must NOT be called holding the PartitionContext lock.
 func (pc *PartitionContext) rollbackAllocation(appID, allocationKey string, app *objects.Application) ([]*objects.Allocation, *objects.Allocation) {
-	queue := app.GetQueue()
 	// Retrieve node ID before rolling back (RollbackAllocation clears it on the ask).
 	nodeID := app.GetAllocationNodeID(allocationKey)
 	alloc, err := app.RollbackAllocation(allocationKey)
@@ -1826,12 +1817,6 @@ func (pc *PartitionContext) rollbackAllocation(appID, allocationKey string, app 
 			zap.String("appID", appID),
 			zap.String("allocationKey", allocationKey),
 			zap.String("nodeID", nodeID))
-	}
-	if err := queue.DecAllocatedResource(alloc.GetAllocatedResource()); err != nil {
-		log.Log(log.SchedPartition).Warn("failed to release resources from queue during rollback",
-			zap.String("appID", appID),
-			zap.String("allocationKey", allocationKey),
-			zap.Error(err))
 	}
 	pc.updateAllocationCount(-1)
 	if alloc.IsPlaceholder() {

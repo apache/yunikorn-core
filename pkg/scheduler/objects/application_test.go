@@ -4171,9 +4171,109 @@ func assertEventsForPredicateFailures(t *testing.T, allocKey string, event *si.E
 	assert.Check(t, strings.Contains(event.Message, "Unschedulable request '"+allocKey+"':"))
 }
 
+func TestPreemptedAllocationResize(t *testing.T) {
+	setupUGM()
+	root, err := createRootQueue(nil)
+	assert.NilError(t, err)
+	leaf, err := createManagedQueue(root, "leaf", false, nil)
+	assert.NilError(t, err)
+	unit := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+	victim := newAllocationWithKey("victim", appID1, nodeID1, resources.Multiply(unit, 2))
+	other := newAllocationWithKey("other", appID1, nodeID1, unit)
+	assignAllocationsToQueue(t, []*Allocation{victim, other}, leaf)
+	app := leaf.GetApplication(appID1)
+	assert.NilError(t, app.RecoverAllocationAsk(victim))
+	assert.Assert(t, victim.tryPreempt(leaf, deallocationSequence.Load()))
+
+	// Pause the update at user accounting. A quota check at this point
+	// must see the resized charge as well as the resized allocation.
+	held, resume := make(chan struct{}), make(chan struct{})
+	go func() {
+		manager := ugm.GetUserManager()
+		manager.Lock()
+		defer manager.Unlock()
+		close(held)
+		<-resume
+	}()
+	<-held
+	done := make(chan error, 1)
+	update := newAllocationWithKey("victim", appID1, nodeID1, unit)
+	go func() { done <- app.UpdateAllocationResources(update, true) }()
+	want := resources.Multiply(unit, 2)
+	err = common.WaitForCondition(time.Millisecond, time.Second, func() bool {
+		return resources.Equals(leaf.GetAllocatedResource(), want)
+	})
+	for _, queue := range []*Queue{leaf, root} {
+		allocated, preempting := queue.getPreemptionUsage()
+		assert.Check(t, resources.Equals(allocated, want))
+		assert.Check(t, resources.Equals(preempting, unit))
+	}
+	close(resume)
+	assert.NilError(t, <-done)
+	assert.NilError(t, err)
+}
+
+func TestPreemptionCleanupAfterRebind(t *testing.T) {
+	root, err := createRootQueue(map[string]string{"first": "20"})
+	assert.NilError(t, err)
+	old := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+	victim := newAllocationWithKey("victim", appID1, nodeID1, old)
+	assert.Assert(t, victim.tryPreempt(root, deallocationSequence.Load()))
+
+	// Node removal detaches the allocation. A retry can run before the
+	// partition finishes accounting for the old binding.
+	victim.markRemoved()
+	assert.Assert(t, victim.deallocate())
+	current := resources.Multiply(old, 2)
+	victim.resize(current, old, root, false)
+	assert.Assert(t, victim.allocate())
+	snapshot := deallocationSequence.Load()
+	assert.Assert(t, victim.tryPreempt(root, snapshot))
+
+	charge := victim.TakePreemptingResource()
+	assert.Check(t, resources.Equals(charge, old), "old charge was %v, got %v", old, charge)
+	root.DecPreemptingResource(charge)
+	assert.Check(t, victim.TakePreemptingResource() == nil)
+	assert.Check(t, victim.preemptionStillValid(snapshot))
+	assert.Check(t, resources.Equals(root.GetPreemptingResource(), current))
+	victim.cancelPreemption(root, snapshot)
+	assert.Check(t, resources.IsZero(root.GetPreemptingResource()))
+}
+
+func TestCancelPreemptionAfterRollback(t *testing.T) {
+	mapping := NewAppQueueMapping()
+	root, err := createRootQueueWithAppQueueMapping(map[string]string{"first": "20"}, mapping)
+	assert.NilError(t, err)
+	queue, err := createManagedQueueWithAppQueueMapping(root, "default", false, nil, mapping)
+	assert.NilError(t, err)
+	mapping.AddAppQueueMapping(appID1, queue)
+	res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+	first := newAllocationWithKey("first", appID1, nodeID1, res)
+	second := newAllocationWithKey("second", appID1, nodeID1, res)
+	ask := newAllocationAsk("ask", appID2, res)
+	snapshot := deallocationSequence.Load()
+
+	// Losing a victim must undo earlier charges, but not another attempt's charge.
+	assert.Assert(t, second.tryPreempt(queue, snapshot))
+	assert.Assert(t, !preemptVictims([]*Allocation{first, second}, ask, root, snapshot))
+	assert.Assert(t, !first.IsPreempted() && second.IsPreempted())
+	assert.Assert(t, resources.Equals(root.GetPreemptingResource(), res))
+
+	// The old attempt cannot undo preemption of the next binding.
+	assert.Assert(t, second.deallocate())
+	second.cancelPreemption(queue, deallocationSequence.Load())
+	assert.Assert(t, resources.IsZero(root.GetPreemptingResource()))
+	assert.Assert(t, second.allocate())
+	assert.Assert(t, second.tryPreempt(queue, deallocationSequence.Load()))
+	second.cancelPreemption(queue, snapshot)
+	assert.Assert(t, second.IsPreempted())
+	assert.Assert(t, resources.Equals(queue.GetPreemptingResource(), res))
+	assert.Assert(t, resources.Equals(root.GetPreemptingResource(), res))
+}
+
 func TestRequiredNodePreemption(t *testing.T) {
 	// tests successful RequiredNode (DaemonSet) preemption
-	app := newApplication(appID0, "default", "root.default")
+	app := newApplication(appID1, "default", "root.default")
 	var releaseEvents []*rmevent.RMReleaseAllocationEvent
 	releaseReceived := make(chan *rmevent.RMReleaseAllocationEvent, 1)
 	app.rmEventHandler = &mockAppEventHandler{
@@ -4249,6 +4349,7 @@ func TestRequiredNodePreemption(t *testing.T) {
 		releaseEvent.ReleasedAllocations[0].TerminationType,
 		si.TerminationType_PREEMPTED_BY_SCHEDULER,
 	)
+	assert.Assert(t, resources.Equals(childQ.GetPreemptingResource(), askRes))
 	assert.Assert(t, ask1.IsPreempted(), "ask1 has not been preempted")
 	assert.Assert(t, ask2.HasTriggeredPreemption(), "ask2 has not triggered preemption")
 	assert.Equal(t, 1, len(releaseEvents), "unexpected number of release events")

@@ -30,6 +30,7 @@ import (
 )
 
 type QuotaPreemptionContext struct {
+	snapshot            uint64
 	queue               *Queue
 	maxResource         *resources.Resource
 	guaranteedResource  *resources.Resource
@@ -47,12 +48,15 @@ type QuotaPreemptionResults struct {
 }
 
 func NewQuotaPreemptor(queue *Queue) *QuotaPreemptionContext {
+	snapshot := deallocationSequence.Load()
+	allocated, preempting := queue.getPreemptionUsage()
 	return &QuotaPreemptionContext{
+		snapshot:            snapshot,
 		queue:               queue,
 		maxResource:         queue.cloneMaxResource(),
 		guaranteedResource:  queue.GetGuaranteedResource(),
-		allocatedResource:   queue.GetAllocatedResource(),
-		preemptingResource:  queue.GetPreemptingResource(),
+		allocatedResource:   allocated,
+		preemptingResource:  preempting,
 		preemptableResource: nil,
 		allocations:         make([]*Allocation, 0),
 		results:             &QuotaPreemptionResults{},
@@ -164,7 +168,8 @@ func getChildQueuesPreemptableResource(queue *Queue, parentPreemptableResource *
 	// In case guaranteed not set, entire used resources is treated as preemptable resource.
 	// Total preemptable resource (sum of all children's preemptable resources) would be calculated along the way.
 	for _, child := range children {
-		used := resources.SubOnlyExisting(child.GetAllocatedResource(), child.GetPreemptingResource())
+		allocated, preempting := child.getPreemptionUsage()
+		used := resources.SubOnlyExisting(allocated, preempting)
 		if used.IsEmpty() {
 			continue
 		}
@@ -342,9 +347,8 @@ func (qpc *QuotaPreemptionContext) preemptVictims() {
 		if len(victims) > 0 {
 			var releasedVictims []*Allocation
 			for _, victim := range victims {
-				err := victim.MarkPreempted()
-				if err != nil {
-					log.Log(log.SchedQuotaChangePreemption).Warn("allocation is already released, ignoring in quota preemption process",
+				if !victim.tryPreempt(qpc.queue, qpc.snapshot) {
+					log.Log(log.SchedQuotaChangePreemption).Warn("Victim no longer available for quota preemption",
 						zap.String("applicationID", victim.GetApplicationID()),
 						zap.String("allocationKey", victim.GetAllocationKey()))
 					continue
@@ -355,7 +359,6 @@ func (qpc *QuotaPreemptionContext) preemptVictims() {
 					zap.Stringer("allocatedResources", victim.GetAllocatedResource()),
 					zap.String("applicationID", victim.GetApplicationID()),
 					zap.String("nodeID", victim.GetNodeID()))
-				qpc.queue.IncPreemptingResource(victim.GetAllocatedResource())
 				victim.SendPreemptedByQuotaChangeEvent(qpc.queue.GetQueuePath())
 				releasedVictims = append(releasedVictims, victim)
 				qpc.results.claimedResource = resources.Add(qpc.results.claimedResource, victim.GetAllocatedResource())

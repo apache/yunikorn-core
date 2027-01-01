@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -37,6 +38,11 @@ import (
 	siCommon "github.com/apache/yunikorn-scheduler-interface/lib/go/common"
 	"github.com/apache/yunikorn-scheduler-interface/lib/go/si"
 )
+
+// A preemption pass records the current sequence before looking for victims.
+// Only allocations deallocated since that point are stale. A bind timestamp
+// may predate the actual bind if the RM update was already queued.
+var deallocationSequence atomic.Uint64
 
 type Allocation struct {
 	// Read-only fields
@@ -67,14 +73,19 @@ type Allocation struct {
 	headroomCheckFailed  bool
 
 	// Fields used once an allocation is bound
-	nodeID                string      // the node this allocation is bound to
-	bindTime              time.Time   // the time this allocation was bound to a node
-	placeholderUsed       bool        // whether a placeholder was used for this allocation
-	placeholderCreateTime time.Time   // the time the placeholder was created, if any
-	released              bool        // whether this allocation has been released (for placeholders)
-	release               *Allocation // placeholder to be released for this allocation
-	preempted             bool        // whether this allocation has been marked for preemption
-	instType              string      // the instance type of the node at the time this allocation was bound
+	nodeID                string       // the node this allocation is bound to
+	bindTime              time.Time    // the time this allocation was bound to a node
+	placeholderUsed       bool         // whether a placeholder was used for this allocation
+	placeholderCreateTime time.Time    // the time the placeholder was created, if any
+	released              bool         // whether this allocation has been released (for placeholders)
+	release               *Allocation  // placeholder to be released for this allocation
+	lastDeallocation      uint64       // guarded by the allocation lock
+	removed               bool         // application no longer owns this allocation
+	preempted             *atomic.Bool // shared by updates of the same foreign allocation
+	instType              string       // the instance type of the node at the time this allocation was bound
+
+	// Kept separately because the same ask may be bound again before cleanup.
+	preemptingToRelease *resources.Resource
 
 	locking.RWMutex
 }
@@ -301,7 +312,7 @@ func (a *Allocation) SetReleased(released bool) error {
 	a.Lock()
 	defer a.Unlock()
 	if released {
-		if a.preempted {
+		if a.isPreempted() {
 			return errors.New("allocation is already preempted")
 		}
 	}
@@ -356,6 +367,43 @@ func (a *Allocation) SetAllocatedResource(allocatedResource *resources.Resource)
 	a.allocatedResource = allocatedResource
 }
 
+// resize updates the preemption charge with the allocation. A preemptor
+// must either charge the new size or charge the old size plus this delta.
+func (a *Allocation) resize(res, delta *resources.Resource, queue *Queue, quotaEnabled bool) {
+	a.Lock()
+	defer a.Unlock()
+	a.allocatedResource = res
+	if a.allocated && !a.removed {
+		queue.incAllocatedResource(delta, quotaEnabled, a.isPreempted())
+	}
+}
+
+// preemptionFlag is called with the write lock held. Most allocations
+// are never preempted and need no flag.
+func (a *Allocation) preemptionFlag() *atomic.Bool {
+	if a.preempted == nil {
+		a.preempted = new(atomic.Bool)
+	}
+	return a.preempted
+}
+
+// InheritForeignPreemption shares the flag, not its current value. An
+// outstanding batch can still abort using the previous allocation object.
+func (a *Allocation) InheritForeignPreemption(previous *Allocation) {
+	if previous == nil || previous == a || !a.foreign || !previous.foreign || a.allocationKey != previous.allocationKey {
+		return
+	}
+	previous.Lock()
+	flag := previous.preemptionFlag()
+	previous.Unlock()
+
+	a.Lock()
+	defer a.Unlock()
+	if !a.released {
+		a.preempted = flag
+	}
+}
+
 // MarkPreempted marks the allocation as preempted.
 func (a *Allocation) MarkPreempted() error {
 	a.Lock()
@@ -363,22 +411,88 @@ func (a *Allocation) MarkPreempted() error {
 	if a.released {
 		return errors.New("allocation is already released")
 	}
-	a.preempted = true
+	a.preemptionFlag().Store(true)
 	return nil
+}
+
+// tryPreempt validates a victim after the RM predicate checks. Marking
+// and charging must be ordered with deallocation and resource updates.
+func (a *Allocation) tryPreempt(queue *Queue, snapshot uint64) bool {
+	a.Lock()
+	defer a.Unlock()
+	// A failed bind can return the same object to pending and bind it again.
+	if !a.allocated || a.removed || a.lastDeallocation > snapshot || a.released || (!a.foreign && queue == nil) {
+		return false
+	}
+	if !a.preemptionFlag().CompareAndSwap(false, true) {
+		return false
+	}
+	if !a.foreign {
+		queue.IncPreemptingResource(a.allocatedResource)
+	}
+	return true
 }
 
 // MarkUnPreempted unmarks the allocation as preempted.
 func (a *Allocation) MarkUnPreempted() {
 	a.Lock()
 	defer a.Unlock()
-	a.preempted = false
+	if a.preempted != nil {
+		a.preempted.Store(false)
+	}
+}
+
+// A rollback can cancel an earlier victim while the rest are being marked.
+func (a *Allocation) preemptionStillValid(snapshot uint64) bool {
+	a.RLock()
+	defer a.RUnlock()
+	return a.allocated && !a.removed && a.isPreempted() && a.lastDeallocation <= snapshot
+}
+
+// An aborted batch must not undo a preemption of a later binding.
+func (a *Allocation) cancelPreemption(queue *Queue, snapshot uint64) {
+	a.Lock()
+	defer a.Unlock()
+	if a.removed || a.lastDeallocation > snapshot || a.preempted == nil {
+		return
+	}
+	// Clear a shared foreign mark too, but only managed victims charge a queue.
+	if a.preempted.Swap(false) && !a.foreign {
+		queue.DecPreemptingResource(a.allocatedResource)
+	}
+}
+
+// markRemoved closes victim selection and saves the charge of this binding.
+// Keep the mark for the application's completed usage classification.
+func (a *Allocation) markRemoved() {
+	a.Lock()
+	defer a.Unlock()
+	if !a.removed && a.isPreempted() {
+		a.preemptingToRelease = resources.Add(a.preemptingToRelease, a.allocatedResource)
+	}
+	a.removed = true
+}
+
+// TakePreemptingResource returns the detached charge once. Either queue
+// cleanup or the partition may collect it, even after the ask is reused.
+func (a *Allocation) TakePreemptingResource() *resources.Resource {
+	a.Lock()
+	defer a.Unlock()
+	charge := a.preemptingToRelease
+	a.preemptingToRelease = nil
+	return charge
 }
 
 // IsPreempted returns whether the allocation has been marked for preemption or not.
 func (a *Allocation) IsPreempted() bool {
 	a.RLock()
 	defer a.RUnlock()
-	return a.preempted
+	return a.isPreempted()
+}
+
+// Caller must hold the allocation lock to read the flag pointer.
+func (a *Allocation) isPreempted() bool {
+	return a.preempted != nil && a.preempted.Load()
 }
 
 // CloneAllocationTags clones a tag map for safe copying.
@@ -396,6 +510,12 @@ func (a *Allocation) allocate() bool {
 	if a.allocated {
 		return false
 	}
+	// A node can disappear between placement and confirmation. Reusing
+	// the ask starts a new binding, but does not revive old selections.
+	if a.removed {
+		a.removed = false
+		a.preempted = nil
+	}
 	a.allocated = true
 	return true
 }
@@ -409,6 +529,7 @@ func (a *Allocation) deallocate() bool {
 		return false
 	}
 	a.allocated = false
+	a.lastDeallocation = deallocationSequence.Add(1)
 	return true
 }
 
@@ -428,9 +549,13 @@ func (a *Allocation) GetPreemptCheckTime() time.Time {
 
 // UpdatePreemptCheckTime is used to mark when this allocation is evaluated for preemption.
 func (a *Allocation) UpdatePreemptCheckTime() {
+	a.setPreemptCheckTime(time.Now())
+}
+
+func (a *Allocation) setPreemptCheckTime(checked time.Time) {
 	a.Lock()
 	defer a.Unlock()
-	a.preemptCheckTime = time.Now()
+	a.preemptCheckTime = checked
 }
 
 // GetRequiredNode gets the node (if any) required by this allocation.

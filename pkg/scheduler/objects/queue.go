@@ -94,10 +94,13 @@ type Queue struct {
 	appQueueMapping          *AppQueueMapping // appID mapping to queues
 	quotaPreemptionStartTime time.Time
 	isQuotaPreemptionRunning bool
-	unschedAskBackoff        uint64
-	askBackoffDelay          time.Duration
-	reservationMaxTime       time.Duration // maximum time an ask can keep a node reserved
-	lastAllocationTime       time.Time     // creation or last allocation time, orders tied sibling queues
+	// Only used on the root. Quota checks read usage across the queue tree.
+	victimBatches      int
+	quotaChecks        int
+	unschedAskBackoff  uint64
+	askBackoffDelay    time.Duration
+	reservationMaxTime time.Duration // maximum time an ask can keep a node reserved
+	lastAllocationTime time.Time     // creation or last allocation time, orders tied sibling queues
 
 	locking.RWMutex
 }
@@ -546,7 +549,8 @@ func (sq *Queue) ResetPreemptionTime() {
 // tryAcquirePreemption atomically checks all preconditions for quota preemption and marks the queue as running.
 // This prevents concurrent goroutines from both passing the check before either sets the flag (TOCTOU).
 // Returns true only if all conditions are met and the flag was successfully acquired.
-// The caller MUST call setQuotaPreemptionState(false) when done.
+// A completed check must call setQuotaPreemptionState(false). A deferred
+// check only clears the running flag, keeping the original deadline.
 func (sq *Queue) tryAcquirePreemption() bool {
 	sq.Lock()
 	defer sq.Unlock()
@@ -892,6 +896,14 @@ func (sq *Queue) GetPreemptingResource() *resources.Resource {
 	return sq.preemptingResource.Clone()
 }
 
+// A binding rollback can change both counters. Quota preemption must
+// never combine the allocated usage before a rollback with the charge after it.
+func (sq *Queue) getPreemptionUsage() (*resources.Resource, *resources.Resource) {
+	sq.RLock()
+	defer sq.RUnlock()
+	return sq.allocatedResource.Clone(), sq.preemptingResource.Clone()
+}
+
 // GetGuaranteedResource returns a clone of the guaranteed resource for the queue.
 func (sq *Queue) GetGuaranteedResource() *resources.Resource {
 	sq.RLock()
@@ -1150,12 +1162,12 @@ func (sq *Queue) RemoveApplication(app *Application) {
 				zap.Error(err))
 		}
 	}
-	// clean up preempting resources
+	// Close selection before releasing the charge. The partition removes
+	// the application from the queue before calling RemoveAllAllocations.
 	preempting := resources.NewResource()
 	for _, alloc := range app.GetAllAllocations() {
-		if alloc.IsPreempted() {
-			preempting.AddTo(alloc.GetAllocatedResource())
-		}
+		alloc.markRemoved()
+		preempting.AddTo(alloc.TakePreemptingResource())
 	}
 	if !resources.IsZero(preempting) {
 		sq.DecPreemptingResource(preempting)
@@ -1394,19 +1406,27 @@ func (sq *Queue) TryIncAllocatedResource(alloc *resources.Resource) error {
 // In case any quota preemption already scheduled or any quota preemption delay is configured, set the same delay again
 // so that any usage overflow over the max quota caused by alloc would be brought down when the delay expires.
 func (sq *Queue) IncAllocatedResource(alloc *resources.Resource, isQuotaPreemptionEnabled bool) {
+	sq.incAllocatedResource(alloc, isQuotaPreemptionEnabled, false)
+}
+
+// Resizing a preempted allocation must leave the usage seen by quota checks unchanged.
+func (sq *Queue) incAllocatedResource(alloc *resources.Resource, isQuotaPreemptionEnabled, preempted bool) {
 	// fall through if nil
 	if sq == nil {
 		return
 	}
 
 	// update parent
-	sq.parent.IncAllocatedResource(alloc, isQuotaPreemptionEnabled)
+	sq.parent.incAllocatedResource(alloc, isQuotaPreemptionEnabled, preempted)
 
 	// update this queue
 	sq.Lock()
 	defer sq.Unlock()
 	sq.allocatedResource = resources.Add(sq.allocatedResource, alloc)
 	sq.updateAllocatedResourceMetrics()
+	if preempted {
+		sq.incPreemptingResourceInternal(alloc)
+	}
 
 	// Should apply quota preemption based on the config?
 	if !isQuotaPreemptionEnabled ||
@@ -1444,6 +1464,11 @@ func (sq *Queue) allocatedResFits(alloc *resources.Resource) bool {
 // DecAllocatedResource decrement the allocated resources for this queue (recursively)
 // Guard against going below zero resources.
 func (sq *Queue) DecAllocatedResource(alloc *resources.Resource) error {
+	return sq.decAllocatedResource(alloc, false)
+}
+
+// Release both parts of a preempted binding under the same lock at each level.
+func (sq *Queue) decAllocatedResource(alloc *resources.Resource, preempted bool) error {
 	if sq == nil {
 		return fmt.Errorf("queue is nil")
 	}
@@ -1455,7 +1480,7 @@ func (sq *Queue) DecAllocatedResource(alloc *resources.Resource) error {
 	}
 	// check the parent: need to pass before updating
 	if sq.parent != nil {
-		if err := sq.parent.DecAllocatedResource(alloc); err != nil {
+		if err := sq.parent.decAllocatedResource(alloc, preempted); err != nil {
 			// only log the warning if we get to the leaf: otherwise we spam the log with the same message
 			// each time we return from a recursive call. Worst case (hierarchy depth-1) times.
 			if sq.isLeaf {
@@ -1479,6 +1504,9 @@ func (sq *Queue) DecAllocatedResource(alloc *resources.Resource) error {
 	// the metrics will not be updated with nil resource, this is not expected.
 	sq.updateAllocatedResourceMetrics()
 	sq.allocatedResource.Prune()
+	if preempted {
+		sq.decPreemptingResourceInternal(alloc)
+	}
 	return nil
 }
 
@@ -1500,8 +1528,14 @@ func (sq *Queue) IncPreemptingResource(alloc *resources.Resource) {
 	// update this queue
 	sq.Lock()
 	defer sq.Unlock()
+	sq.incPreemptingResourceInternal(alloc)
+}
+
+// Caller must hold the queue write lock.
+func (sq *Queue) incPreemptingResourceInternal(alloc *resources.Resource) {
 	sq.preemptingResource = resources.Add(sq.preemptingResource, alloc)
 	sq.updatePreemptingResourceMetrics()
+	sq.preemptingResource.Prune()
 }
 
 // DecPreemptingResource decrements the preempting resources for this queue (recursively).
@@ -1515,6 +1549,11 @@ func (sq *Queue) DecPreemptingResource(alloc *resources.Resource) {
 	// update this queue
 	sq.Lock()
 	defer sq.Unlock()
+	sq.decPreemptingResourceInternal(alloc)
+}
+
+// Caller must hold the queue write lock.
+func (sq *Queue) decPreemptingResourceInternal(alloc *resources.Resource) {
 	sq.preemptingResource = resources.Sub(sq.preemptingResource, alloc)
 	sq.updatePreemptingResourceMetrics()
 	// We should update the metrics before pruning the resource.
@@ -1835,10 +1874,45 @@ func (sq *Queue) TryAllocate(iterator func() NodeIterator, fullIterator func() N
 	return nil
 }
 
+// tryStartPreemption keeps quota checks from consuming a one-shot timer
+// based on charges that a victim batch may still undo. Checks may run
+// together, as may batches. Never wait for the other kind of preemption:
+// the caller may already hold an application lock needed by a quota check.
+// A nil result means retry on the next scheduling cycle.
+func (sq *Queue) tryStartPreemption(quota bool) func() {
+	for sq.parent != nil {
+		sq = sq.parent
+	}
+	sq.Lock()
+	defer sq.Unlock()
+	active, conflicting := &sq.victimBatches, &sq.quotaChecks
+	if quota {
+		active, conflicting = conflicting, active
+	}
+	if *conflicting != 0 {
+		return nil
+	}
+	*active++
+	return func() {
+		sq.Lock()
+		defer sq.Unlock()
+		*active--
+	}
+}
+
 func (sq *Queue) TryQuotaPreemption() {
 	if sq.tryAcquirePreemption() {
+		finish := sq.tryStartPreemption(true)
+		if finish == nil {
+			// Keep the original deadline so the next tick retries immediately.
+			sq.Lock()
+			sq.isQuotaPreemptionRunning = false
+			sq.Unlock()
+			return
+		}
 		go func() {
 			defer sq.setQuotaPreemptionState(false)
+			defer finish()
 			log.Log(log.SchedQueue).Info("Preconditions has passed trigger preemption to enforce new max resources",
 				zap.String("queueName", sq.GetQueuePath()),
 				zap.Stringer("maxResource", sq.cloneMaxResource()))

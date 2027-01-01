@@ -149,6 +149,21 @@ func TestRequiredNodePreemptionForeignVictims(t *testing.T) {
 				resources.NewResourceFromMap(map[string]resources.Quantity{"first": 10}), 10)
 			requiredAsk.requiredNode = node.NodeID
 
+			if managedVictims == 1 {
+				// A missing owner invalidates the whole mixed batch. Once the
+				// mapping is restored, both victims must be available for retry.
+				appQueueMapping.RemoveAppQueueMapping(app.ApplicationID)
+				NewRequiredNodePreemptor(node, requiredAsk, app).tryPreemption()
+				assert.Check(t, !requiredAsk.HasTriggeredPreemption())
+				assert.Equal(t, len(releaseEvents), 0)
+				assert.Equal(t, len(eventSystem.Events), 0)
+				assert.Check(t, resources.IsZero(rootQ.GetPreemptingResource()))
+				for _, victim := range victims {
+					assert.Check(t, !victim.IsPreempted())
+				}
+				appQueueMapping.AddAppQueueMapping(app.ApplicationID, queue)
+			}
+
 			NewRequiredNodePreemptor(node, requiredAsk, app).tryPreemption()
 
 			assert.Assert(t, requiredAsk.HasTriggeredPreemption())

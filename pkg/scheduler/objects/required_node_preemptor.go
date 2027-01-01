@@ -88,12 +88,14 @@ func (p *PreemptionContext) tryPreemption() {
 			zap.Int("allocations with non-matching resources", result.atLeastOneResNotMatched))
 		return
 	}
+	var releasedVictims []*Allocation
 	for _, victim := range finalVictims {
 		err := victim.MarkPreempted()
 		if err != nil {
-			log.Log(log.SchedRequiredNodePreemption).Warn("allocation is already released, so not proceeding further on the daemon set preemption process",
+			log.Log(log.SchedRequiredNodePreemption).Warn("allocation is already released, ignoring in daemon set preemption process",
 				zap.String("applicationID", p.requiredAsk.GetApplicationID()),
-				zap.String("allocationKey", victim.GetAllocationKey()))
+				zap.String("allocationKey", victim.GetAllocationKey()),
+				zap.Error(err))
 			continue
 		}
 		if !victim.IsForeign() {
@@ -107,10 +109,13 @@ func (p *PreemptionContext) tryPreemption() {
 			}
 			victim.SendPreemptedBySchedulerEvent(p.requiredAsk.GetAllocationKey(), p.requiredAsk.GetApplicationID(), p.application.queuePath)
 		}
+		releasedVictims = append(releasedVictims, victim)
 	}
-	p.requiredAsk.MarkTriggeredPreemption()
-	p.application.notifyRMAllocationReleased(finalVictims, si.TerminationType_PREEMPTED_BY_SCHEDULER,
-		"preempting allocations to free up resources to run daemon set ask: "+p.requiredAsk.GetAllocationKey())
+	if len(releasedVictims) > 0 {
+		p.requiredAsk.MarkTriggeredPreemption()
+		p.application.notifyRMAllocationReleased(releasedVictims, si.TerminationType_PREEMPTED_BY_SCHEDULER,
+			"preempting allocations to free up resources to run daemon set ask: "+p.requiredAsk.GetAllocationKey())
+	}
 }
 
 func (p *PreemptionContext) filterAllocations() filteringResult {

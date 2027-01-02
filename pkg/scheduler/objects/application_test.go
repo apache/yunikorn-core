@@ -2188,10 +2188,15 @@ func TestAppTimersAfterAppRemoval(t *testing.T) {
 	if app.getPlaceholderTimer() != nil {
 		t.Fatalf("Placeholder timer has not be cleared after app removal as expected, %v", app.getPlaceholderTimer())
 	}
-	if app.stateTimer != nil {
-		t.Fatalf("State timer has not be cleared after app removal as expected, %v", app.stateTimer)
-	}
+	// the completing timer moves the app on to Completed: it must not be cleared
+	assert.Assert(t, app.stateTimer != nil, "Completing timer should be kept after all allocations are removed")
 	assertPlaceholderData(t, app, tg, 1, 1, 0, res)
+
+	// the RM removed the app: it is completed and no timer is left
+	app.FinishRemoval()
+	assert.Assert(t, app.IsCompleted(), "App should be completed after the removal")
+	assert.Assert(t, app.getPlaceholderTimer() == nil, "Placeholder timer should be cleared after the removal")
+	assert.Assert(t, app.stateTimer == nil, "State timer should be cleared after the removal")
 }
 
 func TestIncAndDecUserResourceUsage(t *testing.T) {

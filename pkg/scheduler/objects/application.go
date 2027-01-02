@@ -2532,8 +2532,23 @@ func (sa *Application) RemoveAllAllocations() []*Allocation {
 		}
 	}
 	sa.clearPlaceholderTimer()
-	sa.clearStateTimer()
 	return allocationsToRelease
+}
+
+// FinishRemoval moves an application that the RM removed into its terminal state and stops all
+// its timers: the application is no longer tracked by the partition, nothing else moves it on.
+func (sa *Application) FinishRemoval() {
+	sa.Lock()
+	defer sa.Unlock()
+	if sa.IsCompleting() {
+		if err := sa.HandleApplicationEvent(CompleteApplication); err != nil {
+			log.Log(log.SchedApplication).Warn("Application state not changed to Completed while removing application",
+				zap.String("currentState", sa.CurrentState()),
+				zap.Error(err))
+		}
+	}
+	sa.clearPlaceholderTimer()
+	sa.clearStateTimer()
 }
 
 // RejectApplication rejects this application.

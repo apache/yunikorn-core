@@ -1311,6 +1311,69 @@ func TestRemoveAllPlaceholderAllocs(t *testing.T) {
 	assert.Equal(t, 0, partition.getPhAllocationCount())
 }
 
+// An application that the RM removes while it still has allocations must not stay in Completing.
+func TestRemoveAppWithAllocsCompletes(t *testing.T) {
+	setupUGM()
+	metrics.GetQueueMetrics(defQueue).Reset()
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+	setupNode(t, nodeID1, partition, resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000000}))
+
+	app := newApplication(appID1, "default", defQueue)
+	err = partition.AddApplication(app)
+	assert.NilError(t, err, "add application to partition should not have failed")
+	appRes := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000})
+	_, allocCreated, err := partition.UpdateAllocation(newAllocation("alloc-1", appID1, nodeID1, appRes))
+	assert.NilError(t, err, "add allocation to partition should not have failed")
+	assert.Check(t, allocCreated)
+	assert.Equal(t, app.CurrentState(), objects.Running.String())
+
+	allocs := partition.removeApplication(appID1)
+	assert.Equal(t, 1, len(allocs), "existing application with allocations returned unexpected allocations %v", allocs)
+	assert.Equal(t, app.CurrentState(), objects.Completed.String(), "removed application should be completed")
+	completing, err := metrics.GetQueueMetrics(defQueue).GetQueueApplicationsCompleting()
+	assert.NilError(t, err)
+	assert.Equal(t, 0, completing, "removed application is still counted as completing")
+}
+
+// Releasing all allocations of an application at once must not stop it from completing.
+func TestReleaseAllAllocsCompletesApp(t *testing.T) {
+	objects.SetCompletingTimeout(10 * time.Millisecond)
+	defer objects.SetCompletingTimeout(30 * time.Second)
+	setupUGM()
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+	setupNode(t, nodeID1, partition, resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000000}))
+
+	app := newApplication(appID1, "default", defQueue)
+	err = partition.AddApplication(app)
+	assert.NilError(t, err, "add application to partition should not have failed")
+	appRes := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000})
+	for _, key := range []string{"alloc-1", "alloc-2"} {
+		var allocCreated bool
+		_, allocCreated, err = partition.UpdateAllocation(newAllocation(key, appID1, nodeID1, appRes))
+		assert.NilError(t, err, "add allocation to partition should not have failed")
+		assert.Check(t, allocCreated)
+	}
+
+	released, _ := partition.removeAllocation(&si.AllocationRelease{
+		PartitionName:   "default",
+		ApplicationID:   appID1,
+		AllocationKey:   "",
+		TerminationType: si.TerminationType_STOPPED_BY_RM,
+	})
+	assert.Equal(t, 2, len(released), "release of all allocations returned unexpected allocations %v", released)
+	err = common.WaitForCondition(time.Millisecond, 5*time.Second, func() bool {
+		return len(partition.GetCompletedApplications()) == 1
+	})
+	assert.NilError(t, err, "application was not moved to the completed applications")
+	assert.Assert(t, app.IsCompleted(), "application should be completed")
+	assert.Assert(t, partition.getApplication(appID1) == nil, "completed application is still in the partition")
+	assert.Equal(t, 0, len(partition.GetQueue(defQueue).GetCopyOfApps()), "completed application is still in the queue")
+}
+
 // Dynamic queue creation based on the name from the rules
 func TestCreateQueue(t *testing.T) {
 	partition, err := newBasePartition()

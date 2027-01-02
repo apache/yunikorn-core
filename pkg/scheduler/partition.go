@@ -450,6 +450,7 @@ func (pc *PartitionContext) removeApplication(appID string) []*objects.Allocatio
 	pc.appQueueMapping.RemoveAppQueueMapping(appID)
 	// Remove all allocations
 	allocations := app.RemoveAllAllocations()
+	app.FinishRemoval()
 	// Remove all allocations from node(s) (queues have been updated already)
 	if len(allocations) != 0 {
 		// track the number of allocations

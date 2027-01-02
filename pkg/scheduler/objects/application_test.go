@@ -438,6 +438,38 @@ func TestAllocateDeallocate(t *testing.T) {
 	}
 }
 
+// only a completing application changes state when an ask goes back to pending
+func TestDeallocateAskState(t *testing.T) {
+	tests := []struct {
+		state    applicationState
+		expected applicationState
+	}{
+		{Accepted, Accepted},
+		{Running, Running},
+		{Completing, Running},
+		{Failing, Failing},
+	}
+	for _, tt := range tests {
+		t.Run(tt.state.String(), func(t *testing.T) {
+			queue, err := createRootQueue(nil)
+			assert.NilError(t, err, "queue create failed")
+			app := newApplication(appID1, "default", "root")
+			app.queue = queue
+			res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+			err = app.AddAllocationAsk(newAllocationAsk(aKey, appID1, res))
+			assert.NilError(t, err, "ask should have been added to app")
+			_, err = app.AllocateAsk(aKey)
+			assert.NilError(t, err, "ask should have been allocated")
+			app.SetState(tt.state.String())
+
+			_, err = app.DeallocateAsk(aKey)
+			assert.NilError(t, err, "ask should have been deallocated")
+			assert.Assert(t, resources.Equals(app.GetPendingResource(), res), "ask should be pending")
+			assert.Equal(t, app.CurrentState(), tt.expected.String())
+		})
+	}
+}
+
 // test pending calculation and ask addition
 //
 //nolint:funlen

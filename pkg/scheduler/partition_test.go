@@ -344,6 +344,7 @@ func TestRemoveNodeWithAllocationInProgress(t *testing.T) {
 	partition.removeNode(nodeID1)
 	assert.Assert(t, partition.allocate(result) == nil, "allocation on a removed node shouldn't be confirmed")
 	assert.Assert(t, resources.Equals(app.GetPendingResource(), appRes), "ask wasn't put back to pending")
+	assert.Assert(t, app.IsRunning(), "app with a pending ask should be running, is %s", app.CurrentState())
 }
 
 // test with a replacement of a placeholder: placeholder and real on the same node that gets removed
@@ -917,6 +918,54 @@ func TestRemoveNodeWithReal(t *testing.T) {
 	assert.Equal(t, ph.GetAllocationKey(), allocs[0].GetAllocationKey(), "allocationKey for the app is not the same as the real allocation")
 	assert.Check(t, !ph.HasRelease(), "no inflight replacement linked")
 	assertLimits(t, getTestUserGroup(), appRes)
+}
+
+// test with a replacement of a placeholder: placeholder and real on the removed node, app already completing
+func TestRemoveNodeWithReplacementCompleting(t *testing.T) {
+	setupUGM()
+	partition, err := newBasePartition()
+	assert.NilError(t, err, "partition create failed")
+	defer partition.userGroupCache.Stop()
+
+	defer metrics.GetSchedulerMetrics().Reset()
+	defer metrics.GetQueueMetrics(defQueue).Reset()
+
+	app := newApplication(appID1, "default", defQueue)
+	err = partition.AddApplication(app)
+	assert.NilError(t, err, "add application to partition should not have failed")
+	nodeRes := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10000})
+	setupNode(t, nodeID1, partition, nodeRes)
+	appRes := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 1000})
+
+	// one placeholder and one real allocation
+	err = app.AddAllocationAsk(newAllocationAskTG(phID, appID1, taskGroup, appRes, true))
+	assert.NilError(t, err, "placeholder ask should have been added to the app")
+	assert.Assert(t, partition.tryAllocate() != nil, "placeholder should have been allocated")
+	err = app.AddAllocationAsk(newAllocationAsk(allocKey, appID1, appRes))
+	assert.NilError(t, err, "ask should have been added to the app")
+	assert.Assert(t, partition.tryAllocate() != nil, "ask should have been allocated")
+
+	// start replacing the placeholder, the last real allocation is released before the replacement is confirmed
+	err = app.AddAllocationAsk(newAllocationAskTG(allocKey2, appID1, taskGroup, appRes, false))
+	assert.NilError(t, err, "replacement ask should have been added to the app")
+	assert.Assert(t, partition.tryPlaceholderAllocate() != nil, "placeholder should be in the process of being replaced")
+	partition.removeAllocation(&si.AllocationRelease{
+		ApplicationID:   appID1,
+		AllocationKey:   allocKey,
+		TerminationType: si.TerminationType_STOPPED_BY_RM,
+	})
+	assert.Assert(t, app.IsCompleting(), "app should be completing, is %s", app.CurrentState())
+
+	partition.removeNode(nodeID1)
+	assert.Assert(t, resources.Equals(app.GetPendingResource(), appRes), "replacement should be pending again")
+	assert.Assert(t, app.IsRunning(), "app with a pending ask should be running, is %s", app.CurrentState())
+
+	// the ask is allocated when there is space again
+	setupNode(t, nodeID2, partition, nodeRes)
+	result := partition.tryAllocate()
+	assert.Assert(t, result != nil, "ask should have been allocated on the new node")
+	assert.Equal(t, result.Request.GetAllocationKey(), allocKey2, "wrong ask allocated")
+	assert.Assert(t, app.IsRunning(), "app should still be running, is %s", app.CurrentState())
 }
 
 func TestAddApp(t *testing.T) {

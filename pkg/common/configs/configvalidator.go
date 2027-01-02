@@ -185,7 +185,7 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 				if !existingMax.FitInMaxUndef(limitMaxResources) {
 					return fmt.Errorf("user %s max resource %s of queue %s is greater than wildcard maximum resource %s of immediate or ancestor parent queue", user, limitMaxResources.String(), cur.Name, existingMax.String())
 				}
-				curUserLimits[user] = limitMaxResources
+				curUserLimits[user] = resources.ComponentWiseMin(limitMaxResources, existingMax)
 			} else {
 				curUserLimits[user] = limitMaxResources
 			}

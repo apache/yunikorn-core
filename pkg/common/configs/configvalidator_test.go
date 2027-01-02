@@ -968,6 +968,23 @@ func TestServiceAccountGroupName(t *testing.T) {
 }
 
 func TestCheckLimitResource(t *testing.T) { //nolint:funlen
+	wildcardUserConfig := func(leafMemory string) QueueConfig {
+		leaf := QueueConfig{
+			Name:   "leaf",
+			Limits: createLimitMaxResources(map[string]map[string]string{"alice": {"memory": leafMemory}}, nil),
+		}
+		parent := QueueConfig{
+			Name:   "parent",
+			Limits: createLimitMaxResources(map[string]map[string]string{"alice": {"vcore": "2"}}, nil),
+			Queues: []QueueConfig{leaf},
+		}
+		return QueueConfig{
+			Name:   RootQueue,
+			Limits: createLimitMaxResources(map[string]map[string]string{"*": {"memory": "100Mi"}}, nil),
+			Queues: []QueueConfig{parent},
+		}
+	}
+
 	testCases := []struct {
 		name   string
 		config QueueConfig
@@ -1249,6 +1266,15 @@ func TestCheckLimitResource(t *testing.T) { //nolint:funlen
 				},
 			},
 			errMsg: "is greater than wildcard maximum resource",
+		},
+		{
+			name:   "leaf user memory equals the inherited wildcard limit when the parent sets only CPU",
+			config: wildcardUserConfig("100Mi"),
+		},
+		{
+			name:   "leaf user memory exceeds the inherited wildcard limit when the parent sets only CPU",
+			config: wildcardUserConfig("150Mi"),
+			errMsg: "is greater than immediate or ancestor parent maximum resource",
 		},
 		{
 			name: "leaf queue group maxresources exceed grandparent queue wildcard maxresources",

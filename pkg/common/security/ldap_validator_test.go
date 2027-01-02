@@ -822,6 +822,33 @@ func TestLdapValidatorValidateConsistency(t *testing.T) {
 			},
 			expectWarning: false,
 		},
+		{
+			name: "GroupAttr in ReturnAttr",
+			config: &LdapConfig{
+				Port:       389,
+				GroupAttr:  "isMemberOf",
+				ReturnAttr: []string{"cn", "isMemberOf"},
+			},
+			expectWarning: false,
+		},
+		{
+			name: "GroupAttr in ReturnAttr with different case",
+			config: &LdapConfig{
+				Port:       389,
+				GroupAttr:  "ismemberof",
+				ReturnAttr: []string{"isMemberOf"},
+			},
+			expectWarning: false,
+		},
+		{
+			name: "GroupAttr not in ReturnAttr",
+			config: &LdapConfig{
+				Port:       389,
+				GroupAttr:  "isMemberOf",
+				ReturnAttr: []string{"memberOf"},
+			},
+			expectWarning: true,
+		},
 	}
 
 	for _, tt := range tests {

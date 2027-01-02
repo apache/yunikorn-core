@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -224,6 +225,12 @@ func (v *LdapValidator) validateConsistency(config *LdapConfig) {
 	// Check SSL and Insecure consistency
 	if config.useSsl && config.Insecure {
 		v.addIssue("SSL/Insecure", "Both SSL and Insecure are enabled, which may indicate a security misconfiguration", ValidationWarning)
+	}
+
+	// Check GroupAttr is requested: the server only returns the attributes listed in ReturnAttr
+	isGroupAttr := func(attr string) bool { return strings.EqualFold(attr, config.GroupAttr) }
+	if config.GroupAttr != "" && !slices.ContainsFunc(config.ReturnAttr, isGroupAttr) {
+		v.addIssue("GroupAttr", fmt.Sprintf("GroupAttr %s is not part of ReturnAttr, groups may not be resolved", config.GroupAttr), ValidationWarning)
 	}
 }
 

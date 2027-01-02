@@ -330,7 +330,7 @@ func TestLDAPLookupGroupIds(t *testing.T) {
 	}
 	u := &user.User{Username: "testuser"}
 	lu := &LdapLookup{
-		config: LdapConfig{},
+		config: LdapConfig{GroupAttr: common.DefaultLdapGroupAttr},
 	}
 
 	tests := []struct {
@@ -374,6 +374,48 @@ func TestLDAPLookupGroupIds(t *testing.T) {
 			assert.NilError(t, err)
 			assert.Assert(t, len(groups) == 0)
 		})
+}
+
+func TestLDAPLookupGroupIdsGroupAttr(t *testing.T) {
+	mockResult := &ldap.SearchResult{
+		Entries: []*ldap.Entry{
+			{
+				Attributes: []*ldap.EntryAttribute{
+					{
+						Name:   "memberOf",
+						Values: []string{"CN=group1,OU=groups,DC=example,DC=com"},
+					},
+					{
+						Name:   "isMemberOf",
+						Values: []string{"CN=group2,OU=groups,DC=example,DC=com"},
+					},
+				},
+			},
+		},
+	}
+	u := &user.User{Username: "testuser"}
+
+	tests := []struct {
+		name      string
+		groupAttr string
+		groups    []string
+	}{
+		{"default attribute", common.DefaultLdapGroupAttr, []string{"group1"}},
+		{"custom attribute", "isMemberOf", []string{"group2"}},
+		{"attribute case differs", "ismemberof", []string{"group2"}},
+		{"attribute not returned", "groups", []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lu := &LdapLookup{
+				access: newMockLdapAccess(mockResult, nil),
+				config: LdapConfig{GroupAttr: tt.groupAttr},
+			}
+			groups, err := lu.LDAPLookupGroupIds(u)
+			assert.NilError(t, err)
+			assert.Assert(t, slices.Equal(groups, tt.groups), "expected groups %v, got %v", tt.groups, groups) //nolint: govet
+		})
+	}
 }
 
 func TestLDAPLookupGroupIdsError(t *testing.T) {

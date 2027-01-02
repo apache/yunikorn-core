@@ -42,9 +42,7 @@ func TestGTIncreaseTrackedResource(t *testing.T) {
 	groupTracker := newGroupTracker(user.User, newUGMEvents(eventSystem))
 
 	usage1, err := resources.NewResourceFromConf(map[string]string{"mem": "10M", "vcore": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage1)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	manager.Headroom(queuePath1, TestApp1, *user)
 	groupTracker.increaseTrackedResource(path1, TestApp1, usage1, user.User)
@@ -53,21 +51,15 @@ func TestGTIncreaseTrackedResource(t *testing.T) {
 	assert.Equal(t, si.EventRecord_ADD, eventSystem.Events[0].EventChangeType)
 
 	usage2, err := resources.NewResourceFromConf(map[string]string{"mem": "20M", "vcore": "20"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage2)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	groupTracker.increaseTrackedResource(path2, TestApp2, usage2, user.User)
 
 	usage3, err := resources.NewResourceFromConf(map[string]string{"mem": "30M", "vcore": "30"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	groupTracker.increaseTrackedResource(path3, TestApp3, usage3, user.User)
 
 	usage4, err := resources.NewResourceFromConf(map[string]string{"mem": "20M", "vcore": "20"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	groupTracker.increaseTrackedResource(path4, TestApp4, usage4, user.User)
 
 	actualResources := groupTracker.queueTracker.getUsedResources()
@@ -93,16 +85,12 @@ func TestGTDecreaseTrackedResource(t *testing.T) {
 	eventSystem := mock.NewEventSystem()
 	groupTracker := newGroupTracker(user.User, newUGMEvents(eventSystem))
 	usage1, err := resources.NewResourceFromConf(map[string]string{"mem": "70M", "vcore": "70"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage1)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	groupTracker.increaseTrackedResource(path1, TestApp1, usage1, user.User)
 	assert.Equal(t, 1, len(groupTracker.getTrackedApplications()))
 
 	usage2, err := resources.NewResourceFromConf(map[string]string{"mem": "20M", "vcore": "20"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage2)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	groupTracker.increaseTrackedResource(path2, TestApp2, usage2, user.User)
 
 	assert.Equal(t, 2, len(groupTracker.getTrackedApplications()))
@@ -113,9 +101,7 @@ func TestGTDecreaseTrackedResource(t *testing.T) {
 	assert.Equal(t, "map[mem:20000000 vcore:20000]", actualResources["root.parent.child2"].String(), "wrong resource")
 
 	usage3, err := resources.NewResourceFromConf(map[string]string{"mem": "10M", "vcore": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	eventSystem.Reset()
 	removeQT := groupTracker.decreaseTrackedResource(path1, TestApp1, usage3, false)
 	assert.Equal(t, removeQT, false, "wrong remove queue tracker value")
@@ -133,18 +119,14 @@ func TestGTDecreaseTrackedResource(t *testing.T) {
 	assert.Equal(t, "map[mem:10000000 vcore:10000]", actualResources1["root.parent.child2"].String(), "wrong resource")
 
 	usage4, err := resources.NewResourceFromConf(map[string]string{"mem": "60M", "vcore": "60"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	removeQT = groupTracker.decreaseTrackedResource(path1, TestApp1, usage4, true)
 	assert.Equal(t, 1, len(groupTracker.getTrackedApplications()))
 	assert.Equal(t, removeQT, false, "wrong remove queue tracker value")
 
 	usage5, err := resources.NewResourceFromConf(map[string]string{"mem": "10M", "vcore": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	removeQT = groupTracker.decreaseTrackedResource(path2, TestApp2, usage5, true)
 	assert.Equal(t, 0, len(groupTracker.getTrackedApplications()))
@@ -186,9 +168,7 @@ func TestGTSetAndClearMaxLimits(t *testing.T) {
 	eventSystem := mock.NewEventSystem()
 	groupTracker := newGroupTracker(user.User, newUGMEvents(eventSystem))
 	usage1, err := resources.NewResourceFromConf(map[string]string{"mem": "10M", "vcore": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage1)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	groupTracker.increaseTrackedResource(path1, TestApp1, usage1, user.User)
 

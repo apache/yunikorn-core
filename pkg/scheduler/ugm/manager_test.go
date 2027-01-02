@@ -163,9 +163,7 @@ func TestGetGroup(t *testing.T) {
 	assert.Equal(t, len(manager.userTrackers), 4)
 	ut := manager.GetUserTracker(user3.User)
 	actualGT := ut.appGroupTrackers[TestApp2]
-	if actualGT != nil {
-		t.Errorf("group tracker should be nil as there is no group found for user %s", user3.User)
-	}
+	assert.Assert(t, actualGT == nil, "group tracker should be nil as there is no group found for user %s", user3.User)
 
 	// create config without any limit settings for groups and
 	// since earlier group (test_root) limit settings has been cleared, ensure earlier user and group linkage through appGroupTrackers map has been removed
@@ -186,9 +184,7 @@ func TestAddRemoveUserAndGroups(t *testing.T) {
 	// root->parent->child2
 	user := security.UserGroup{User: "test", Groups: []string{"test"}}
 	usage1, err := resources.NewResourceFromConf(map[string]string{"mem": "5M", "vcore": "5"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage1)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	manager := GetUserManager()
 	manager.ClearUserTrackers()
 	manager.ClearGroupTrackers()
@@ -207,9 +203,7 @@ func TestAddRemoveUserAndGroups(t *testing.T) {
 
 	user1 := security.UserGroup{User: "test1", Groups: []string{"test1"}}
 	usage2, err := resources.NewResourceFromConf(map[string]string{"mem": "20M", "vcore": "20"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage2)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	manager.IncreaseTrackedResource(queuePath2, TestApp2, usage2, user1)
 	assertUGM(t, user1, usage2, 2)
 	assert.Equal(t, user.User, manager.GetUserTracker(user.User).userName)
@@ -230,9 +224,7 @@ func TestAddRemoveUserAndGroups(t *testing.T) {
 	assert.Equal(t, false, manager.GetUserTracker(user.Groups[0]).queueTracker.isQueuePathTrackedCompletely(strings.Split(queuePath4, configs.DOT)))
 
 	usage3, err := resources.NewResourceFromConf(map[string]string{"mem": "5M", "vcore": "5"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage3)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	manager.DecreaseTrackedResource("", "", usage1, user, false)
 	manager.DecreaseTrackedResource(queuePath1, TestApp1, usage3, user, false)
@@ -258,17 +250,13 @@ func TestUpdateConfig(t *testing.T) {
 	manager := GetUserManager()
 
 	expectedResource, err := resources.NewResourceFromConf(map[string]string{"memory": "50", "vcores": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	conf := createConfig(user.User, user.Groups[0], "memory", "50", 50, 5)
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	usage, err := resources.NewResourceFromConf(map[string]string{"memory": "10", "vcores": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	assertMaxLimits(t, user, expectedResource, 5)
 
 	for i := 1; i <= 5; i++ {
@@ -302,19 +290,11 @@ func TestUseWildCard(t *testing.T) {
 	manager := GetUserManager()
 	user1 := security.UserGroup{User: "user1", Groups: []string{"group1"}}
 
-	expectedResource, err := resources.NewResourceFromConf(map[string]string{"memory": "50", "vcores": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
 	usage, err := resources.NewResourceFromConf(map[string]string{"memory": "10", "vcores": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	expectedHeadroom, err := resources.NewResourceFromConf(map[string]string{"memory": "50", "vcores": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedHeadroom)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	user2 := security.UserGroup{User: "user2", Groups: []string{"group2"}}
 	conf := createUpdateConfigWithWildCardUsersAndGroups(user2.User, user2.Groups[0], "*", "*", "50", "50")
@@ -402,13 +382,9 @@ func TestUpdateConfigWithWildCardUsersAndGroups(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	expectedResource, err := resources.NewResourceFromConf(map[string]string{"memory": "50", "vcores": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	usage, err := resources.NewResourceFromConf(map[string]string{"memory": "10", "vcores": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	assertMaxLimits(t, user, expectedResource, 5)
 
 	for i := 1; i <= 5; i++ {
@@ -512,9 +488,7 @@ func TestUpdateConfigClearEarlierSetLimits(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	expectedResource, err := resources.NewResourceFromConf(map[string]string{"memory": "50", "vcores": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	assertMaxLimits(t, user, expectedResource, 5)
 
 	// create config user2 * root.parent with [50, 50] and maxapps as 5 (twice for root), but not user1.
@@ -524,9 +498,7 @@ func TestUpdateConfigClearEarlierSetLimits(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	expectedResource, err = resources.NewResourceFromConf(map[string]string{"memory": "50", "vcores": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	// ensure user1 has been removed from local maps
 	assert.Equal(t, manager.GetUserTracker(user.User) == nil, true)
@@ -538,17 +510,13 @@ func TestUpdateConfigClearEarlierSetLimits(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	expectedResource, err = resources.NewResourceFromConf(map[string]string{"memory": "60", "vcores": "60"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	assert.Equal(t, manager.GetUserTracker(user1.User) != nil, true)
 	assert.Equal(t, manager.GetGroupTracker(user1.Groups[0]) != nil, true)
 	assertMaxLimits(t, user1, expectedResource, 6)
 
 	expectedResource, err = resources.NewResourceFromConf(map[string]string{"memory": "70", "vcores": "70"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	// override user2 * root.parent maxapps as [70, 70] and maxapps as 10 (twice for root)
 	// and wild card settings
@@ -611,9 +579,7 @@ func TestUpdateConfigClearEarlierSetGroupLimits(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	usage, err := resources.NewResourceFromConf(map[string]string{"memory": "25", "vcores": "25"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	cQueue := "root.parent.leaf"
 	for i := 1; i <= 2; i++ {
 		manager.IncreaseTrackedResource(cQueue, TestApp1, usage, user)
@@ -673,13 +639,9 @@ func TestSetMaxLimitsForRemovedUsers(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	expectedResource, err := resources.NewResourceFromConf(map[string]string{"memory": "50", "vcores": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	usage, err := resources.NewResourceFromConf(map[string]string{"memory": "10", "vcores": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	assertMaxLimits(t, user, expectedResource, 5)
 
 	for i := 1; i <= 2; i++ {
@@ -727,13 +689,9 @@ func TestUserGroupHeadroom(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	expectedResource, err := resources.NewResourceFromConf(map[string]string{"memory": "50", "vcores": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	usage, err := resources.NewResourceFromConf(map[string]string{"memory": "10", "vcores": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	assertMaxLimits(t, user, expectedResource, 5)
 	headroom := manager.Headroom("root.parent.leaf", TestApp1, user)
 	assert.Equal(t, resources.Equals(headroom, usage), true)
@@ -752,9 +710,7 @@ func TestUserGroupHeadroom(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	usage1, err := resources.NewResourceFromConf(map[string]string{"memory": "70", "vcores": "70"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	// ensure group headroom returned when there is no limit settings configured for user
 	// group1 quota (map[memory:70 vcores:70]) has been removed from root.parent.leaf.
 	// so resource usage has been decreased for the same group and that too for entire queue hierarchy (root->parent->leaf)
@@ -783,9 +739,7 @@ func TestDecreaseTrackedResourceForGroupTracker(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	usage, err := resources.NewResourceFromConf(map[string]string{"memory": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	manager.IncreaseTrackedResource("root.parent", TestApp1, usage, user)
 	groupTracker := m.GetGroupTracker(user.Groups[0])
@@ -832,9 +786,7 @@ func TestIncreaseTrackedResourceForGroupTracker(t *testing.T) {
 	assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 	usage1, err := resources.NewResourceFromConf(map[string]string{"memory": "50"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage1)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	manager.IncreaseTrackedResource("root.parent", TestApp1, usage1, user)
 	groupTracker := m.GetGroupTracker(user.Groups[0])
@@ -843,9 +795,7 @@ func TestIncreaseTrackedResourceForGroupTracker(t *testing.T) {
 	assert.Equal(t, resources.Equals(groupTracker.queueTracker.childQueueTrackers["parent"].resourceUsage, usage1), true)
 
 	usage2, err := resources.NewResourceFromConf(map[string]string{"memory": "30"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage2)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	manager.IncreaseTrackedResource("root.parent", TestApp2, usage2, user)
 	assert.Equal(t, groupTracker.queueTracker.childQueueTrackers["parent"].runningApplications[TestApp2], true)
@@ -872,9 +822,7 @@ func TestUserGroupLimitWithMultipleApps(t *testing.T) {
 	conf := createConfigWithDifferentGroupsLinkage(userGroup.Groups[0], userGroup.Groups[1], 10, 10, 3)
 	assert.NilError(t, m.UpdateConfig(conf.Queues[0], "root"))
 	usage, err := resources.NewResourceFromConf(map[string]string{"memory": "10", "vcore": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	// run different apps with different groups linkage (different queue limit settings)
 	manager.IncreaseTrackedResource(queuePath1, TestApp1, usage, userGroup)
@@ -1014,9 +962,7 @@ func TestCanRunApp(t *testing.T) {
 
 			user := security.UserGroup{User: "user1", Groups: []string{"group1"}}
 			usage, err := resources.NewResourceFromConf(map[string]string{"memory": "50"})
-			if err != nil {
-				t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-			}
+			assert.NilError(t, err, "failed to create resource")
 
 			canRunApp := manager.CanRunApp("root.default", TestApp1, user)
 			assert.Equal(t, canRunApp, true, fmt.Sprintf("user %s should be able to run app %s", user.User, TestApp1))
@@ -1074,16 +1020,12 @@ func TestSeparateUserGroupHeadroom(t *testing.T) {
 			assert.NilError(t, manager.UpdateConfig(tc.conf.Queues[0], "root"))
 
 			usage, err := resources.NewResourceFromConf(tinyResource)
-			if err != nil {
-				t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-			}
+			assert.NilError(t, err, "failed to create resource")
 
 			manager.IncreaseTrackedResource(queuePathParent, TestApp1, usage, tc.user)
 			headroom := manager.Headroom(queuePathParent, TestApp1, tc.user)
 			expectedHeadroom, err := resources.NewResourceFromConf(tinyResource)
-			if err != nil {
-				t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-			}
+			assert.NilError(t, err, "failed to create resource")
 
 			assert.Equal(t, resources.Equals(headroom, expectedHeadroom), true)
 		})
@@ -1400,9 +1342,7 @@ func TestUserGroupMaxResourcesChange(t *testing.T) { //nolint:funlen
 			assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 			expectedResource, err := resources.NewResourceFromConf(tc.limits[0].MaxResources)
-			if err != nil {
-				t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-			}
+			assert.NilError(t, err, "failed to create resource")
 			assert.Equal(t, resources.Equals(manager.GetUserTracker("user1").queueTracker.childQueueTrackers["parent"].maxResources, expectedResource), true)
 			assert.Equal(t, resources.Equals(manager.GetGroupTracker("group1").queueTracker.childQueueTrackers["parent"].maxResources, expectedResource), true)
 
@@ -1410,9 +1350,7 @@ func TestUserGroupMaxResourcesChange(t *testing.T) { //nolint:funlen
 			assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 			expectedResource, err = resources.NewResourceFromConf(tc.newLimits[0].MaxResources)
-			if err != nil {
-				t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, expectedResource)
-			}
+			assert.NilError(t, err, "failed to create resource")
 			assert.Equal(t, resources.Equals(manager.GetUserTracker("user1").queueTracker.childQueueTrackers["parent"].maxResources, expectedResource), true)
 			assert.Equal(t, resources.Equals(manager.GetGroupTracker("group1").queueTracker.childQueueTrackers["parent"].maxResources, expectedResource), true)
 		})
@@ -1631,9 +1569,7 @@ func TestUserGroupLimitChange(t *testing.T) { //nolint:funlen
 			assert.NilError(t, manager.UpdateConfig(conf.Queues[0], "root"))
 
 			usage, err := resources.NewResourceFromConf(mediumResource)
-			if err != nil {
-				t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-			}
+			assert.NilError(t, err, "failed to create resource")
 
 			manager.IncreaseTrackedResource(queuePathParent, TestApp1, usage, tc.user)
 			manager.IncreaseTrackedResource(queuePathParent, TestApp2, usage, tc.user)
@@ -1664,9 +1600,7 @@ func TestMultipleGroupLimitChange(t *testing.T) {
 	user3 := security.UserGroup{User: "user3", Groups: []string{"group3"}}
 
 	usage, err := resources.NewResourceFromConf(mediumResource)
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, usage)
-	}
+	assert.NilError(t, err, "failed to create resource")
 
 	// all users can increate usage within the quota
 	manager.IncreaseTrackedResource(queuePathParent, "test-app-1-1", usage, user1)
@@ -2095,9 +2029,7 @@ func assertWildCardLimits(t *testing.T, limitsConfig map[string]*LimitConfig, ex
 	assert.Equal(t, resources.Equals(expResource, resources.Multiply(expectedResource, 2)), true)
 	expResource = limitsConfig["root.parent"].maxResources
 	configuredResource, err := resources.NewResourceFromConf(map[string]string{"memory": "10", "vcores": "10"})
-	if err != nil {
-		t.Errorf("new resource create returned error or wrong resource: error %t, res %v", err, configuredResource)
-	}
+	assert.NilError(t, err, "failed to create resource")
 	assert.Equal(t, resources.Equals(expResource, configuredResource), true)
 }
 

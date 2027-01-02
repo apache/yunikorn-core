@@ -59,6 +59,7 @@ type Allocation struct {
 	tags              map[string]string
 	foreign           bool
 	preemptable       bool
+	recovered         bool // already bound to a node when created (recovery), not placed by the scheduler
 
 	// Mutable fields which need protection
 	allocated            bool
@@ -163,6 +164,7 @@ func NewAllocationFromSI(alloc *si.Allocation) *Allocation {
 		bindTime:          bindTime,
 		foreign:           foreign,
 		preemptable:       preemptable,
+		recovered:         allocated,
 	}
 }
 
@@ -220,6 +222,12 @@ func (a *Allocation) GetBindTime() time.Time {
 	a.RLock()
 	defer a.RUnlock()
 	return a.bindTime
+}
+
+// IsRecovered returns whether this allocation was already bound to a node when it was created,
+// for example on recovery. The scheduler did not place it, so there is no scheduling delay.
+func (a *Allocation) IsRecovered() bool {
+	return a.recovered
 }
 
 // SetBindTime sets the time this allocation was bound.

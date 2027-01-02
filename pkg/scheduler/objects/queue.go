@@ -559,9 +559,11 @@ func (sq *Queue) tryAcquirePreemption() bool {
 	if !sq.isManaged || sq.isQuotaPreemptionRunning {
 		return false
 	}
-	// usage is below max: no need to trigger. Happens if the queue drops below the new max when pods stop.
-	if sq.maxResource.StrictlyGreaterThanOrEqualsOnlyExisting(sq.allocatedResource) {
-		sq.quotaPreemptionStartTime = time.Time{}
+	// usage is below max: no need to trigger. Happens if the queue drops below the new max when pods stop,
+	// or if in-flight preempting resources already cover the excess. Keep quotaPreemptionStartTime as is so
+	// an already-configured delay does not reset on an interim drop.
+	used := resources.SubOnlyExisting(sq.allocatedResource, sq.preemptingResource)
+	if sq.maxResource.StrictlyGreaterThanOrEqualsOnlyExisting(used) {
 		return false
 	}
 	// trigger if the time is right
@@ -1403,8 +1405,8 @@ func (sq *Queue) TryIncAllocatedResource(alloc *resources.Resource) error {
 }
 
 // IncAllocatedResource increments the allocated resources for this queue (recursively). No queue limits are checked.
-// In case any quota preemption already scheduled or any quota preemption delay is configured, set the same delay again
-// so that any usage overflow over the max quota caused by alloc would be brought down when the delay expires.
+// If quota preemption is enabled and configured but no start time is currently set, start the configured delay
+// so that any usage overflow over the max quota caused by alloc will be brought down when the delay expires.
 func (sq *Queue) IncAllocatedResource(alloc *resources.Resource, isQuotaPreemptionEnabled bool) {
 	sq.incAllocatedResource(alloc, isQuotaPreemptionEnabled, false)
 }

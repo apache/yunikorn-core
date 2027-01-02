@@ -246,13 +246,15 @@ func sortedLog(ask *Allocation) []*AllocationLogEntry {
 func TestNewAlloc(t *testing.T) {
 	res, err := resources.NewResourceFromConf(map[string]string{"first": "1"})
 	assert.NilError(t, err, "Resource creation failed")
+	start := time.Now()
 	alloc := newAllocationAsk("ask-1", "app-1", res)
 	if alloc == nil {
 		t.Fatal("NewAllocation create failed while it should not")
 	}
 	assert.Assert(t, resources.Equals(alloc.GetAllocatedResource(), res), "Allocated resource not set correctly")
 	assert.Assert(t, !alloc.IsPlaceholder(), "ask should not have been a placeholder")
-	assert.Equal(t, time.Now().Round(time.Second), alloc.GetCreateTime().Round(time.Second))
+	assert.Assert(t, !alloc.GetCreateTime().Before(start), "create time should be set on creation")
+	assert.Assert(t, !alloc.GetCreateTime().After(time.Now()), "create time should not be in the future")
 	assert.Equal(t, alloc.GetInstanceType(), "", "Default instance type should be empty")
 	alloc.SetInstanceType(instType1)
 	assert.Equal(t, alloc.GetInstanceType(), instType1, "Instance type not set as expected")
@@ -466,6 +468,13 @@ func TestNewAllocFromSI(t *testing.T) {
 	alloc = NewAllocationFromSI(allocSI)
 	assert.Assert(t, !alloc.IsAllowPreemptSelf(), "alloc should not have allow-preempt-self set")
 	assert.Assert(t, !alloc.IsAllowPreemptOther(), "alloc should not have allow-preempt-other set")
+	assert.Assert(t, alloc.IsRecovered(), "alloc with a node should be recovered")
+
+	allocSI.NodeID = ""
+	alloc = NewAllocationFromSI(allocSI)
+	assert.Assert(t, !alloc.IsRecovered(), "alloc without a node should not be recovered")
+	alloc.SetNodeID("node-1")
+	assert.Assert(t, !alloc.IsRecovered(), "alloc bound after creation should not be recovered")
 }
 
 func TestNewForeignAllocFromSI(t *testing.T) {

@@ -66,6 +66,9 @@ func NewQuotaPreemptor(queue *Queue) *QuotaPreemptionContext {
 func (qpc *QuotaPreemptionContext) tryPreemption() {
 	// Get Preemptable Resource
 	qpc.setPreemptableResources()
+	if qpc.preemptableResource.IsEmpty() {
+		return
+	}
 
 	if qpc.queue.IsLeafQueue() {
 		qpc.tryPreemptionInternal()

@@ -21,13 +21,16 @@ package scheduler
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	"gotest.tools/v3/assert"
 
+	"github.com/apache/yunikorn-core/pkg/common"
 	"github.com/apache/yunikorn-core/pkg/common/configs"
 	"github.com/apache/yunikorn-core/pkg/common/resources"
 	"github.com/apache/yunikorn-core/pkg/common/security"
 	"github.com/apache/yunikorn-core/pkg/rmproxy"
+	"github.com/apache/yunikorn-core/pkg/rmproxy/rmevent"
 	"github.com/apache/yunikorn-core/pkg/scheduler/objects"
 	"github.com/apache/yunikorn-core/pkg/scheduler/ugm"
 	siCommon "github.com/apache/yunikorn-scheduler-interface/lib/go/common"
@@ -835,4 +838,19 @@ func assertUserGroupResourceMaxLimits(t *testing.T, userGroup security.UserGroup
 			}
 		}
 	}
+}
+
+// waitForReleaseEvents waits for count release events, quota preemption sends them from its own goroutine
+func waitForReleaseEvents(t *testing.T, handler *rmproxy.MockedRMProxy, count int) {
+	t.Helper()
+	err := common.WaitForCondition(10*time.Millisecond, 5*time.Second, func() bool {
+		sent := 0
+		for _, event := range handler.GetEvents() {
+			if _, ok := event.(*rmevent.RMReleaseAllocationEvent); ok {
+				sent++
+			}
+		}
+		return sent >= count
+	})
+	assert.NilError(t, err, "release events not sent")
 }

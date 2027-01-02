@@ -3104,17 +3104,23 @@ func TestQuotaPreemptionDuringVictimBatch(t *testing.T) {
 			assignAllocationsToQueue(t, []*Allocation{first, other}, leaf)
 			deadline := time.Now()
 			leaf.quotaPreemptionStartTime = deadline
+			assertQuotaDeferred := func() {
+				t.Helper()
+				root.TryQuotaPreemption()
+				assert.Assert(t, !leaf.getQuotaPreemptionRunning())
+				assert.Equal(t, leaf.quotaPreemptionStartTime, deadline)
+			}
 
 			// A batch can still fail after charging its first victim.
 			finish := root.tryStartPreemption(false)
 			assert.Assert(t, finish != nil)
 			snapshot := deallocationSequence.Load()
 			assert.Assert(t, first.tryPreempt(leaf, snapshot))
-			root.TryQuotaPreemption()
-			assert.Assert(t, !leaf.getQuotaPreemptionRunning())
-			assert.Equal(t, leaf.quotaPreemptionStartTime, deadline)
+			assertQuotaDeferred()
 			if cancel {
 				first.cancelPreemption(leaf, snapshot)
+				// The excess is visible again, but the batch is still active.
+				assertQuotaDeferred()
 			}
 			finish()
 
@@ -3123,7 +3129,12 @@ func TestQuotaPreemptionDuringVictimBatch(t *testing.T) {
 			assert.NilError(t, common.WaitForCondition(time.Millisecond, time.Second, func() bool {
 				return !leaf.getQuotaPreemptionRunning()
 			}))
-			assert.Assert(t, leaf.quotaPreemptionStartTime.IsZero())
+			if cancel {
+				assert.Assert(t, leaf.quotaPreemptionStartTime.IsZero())
+			} else {
+				// The in-flight victim covers the excess, so the deadline is preserved.
+				assert.Equal(t, leaf.quotaPreemptionStartTime, deadline)
+			}
 			assert.Equal(t, first.IsPreempted(), !cancel)
 			assert.Equal(t, other.IsPreempted(), cancel)
 			assert.Assert(t, resources.Equals(root.GetPreemptingResource(), unit))
@@ -3152,6 +3163,7 @@ func TestVictimBatchDuringQuotaPreemption(t *testing.T) {
 	assert.Assert(t, resources.Equals(leaf.GetPreemptingResource(), unit))
 }
 
+//nolint:funlen // Table-driven test cases co-located for tryAcquirePreemption scenarios.
 func TestTryAcquirePreemption(t *testing.T) {
 	parentConfig := configs.QueueConfig{
 		Name:   "parent",
@@ -3229,6 +3241,24 @@ func TestTryAcquirePreemption(t *testing.T) {
 	nilMaxQueue.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1000})
 	nilMaxQueue.quotaPreemptionStartTime = time.Now()
 
+	preemptingCoversExcessQueue, err := NewConfiguredQueue(configs.QueueConfig{
+		Name:      "leaf-preempting-covers-excess",
+		Resources: leafRes,
+	}, parent, false, nil)
+	assert.NilError(t, err)
+	preemptingCoversExcessQueue.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1500})
+	preemptingCoversExcessQueue.preemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 600})
+	preemptingCoversExcessQueue.quotaPreemptionStartTime = time.Now()
+
+	preemptingStillExceedsMaxQueue, err := NewConfiguredQueue(configs.QueueConfig{
+		Name:      "leaf-preempting-still-exceeds-max",
+		Resources: leafRes,
+	}, parent, false, nil)
+	assert.NilError(t, err)
+	preemptingStillExceedsMaxQueue.allocatedResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 1500})
+	preemptingStillExceedsMaxQueue.preemptingResource = resources.NewResourceFromMap(map[string]resources.Quantity{"memory": 400})
+	preemptingStillExceedsMaxQueue.quotaPreemptionStartTime = time.Now()
+
 	testCases := []struct {
 		name               string
 		queue              *Queue
@@ -3243,6 +3273,8 @@ func TestTryAcquirePreemption(t *testing.T) {
 		{"usage equals max resources", usageEqualsMaxQueue, false},
 		{"usage res not matching max", usageNotMatchingMaxQueue, false},
 		{"nil max resource with usage and past start time", nilMaxQueue, true},
+		{"usage minus preempting within max", preemptingCoversExcessQueue, false},
+		{"usage minus preempting still exceeds max", preemptingStillExceedsMaxQueue, true},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3254,15 +3286,18 @@ func TestTryAcquirePreemption(t *testing.T) {
 			}
 		})
 	}
-	// special case: reset time if usage below max (StrictlyGreaterThanOrEqualsOnlyExisting clears the start time)
+	// start time is preserved when usage drops below/equals max or when in-flight preempting covers the excess.
 	usageNotMatchingMaxQueue.quotaPreemptionStartTime = time.Now().Add(time.Hour)
 	assert.Assert(t, !usageNotMatchingMaxQueue.tryAcquirePreemption(), "preemption should not be triggered")
-	assert.Assert(t, usageNotMatchingMaxQueue.quotaPreemptionStartTime.IsZero(), "start time should be reset")
+	assert.Assert(t, !usageNotMatchingMaxQueue.quotaPreemptionStartTime.IsZero(), "start time must remain set when usage does not match max")
 
-	// start time is also cleared when usage equals max (within-quota side effect check).
 	usageEqualsMaxQueue.quotaPreemptionStartTime = time.Now()
 	assert.Assert(t, !usageEqualsMaxQueue.tryAcquirePreemption(), "preemption must not fire when usage equals max")
-	assert.Assert(t, usageEqualsMaxQueue.quotaPreemptionStartTime.IsZero(), "start time must be cleared when usage equals max")
+	assert.Assert(t, !usageEqualsMaxQueue.quotaPreemptionStartTime.IsZero(), "start time must remain set when usage equals max")
+
+	preemptingCoversExcessQueue.quotaPreemptionStartTime = time.Now()
+	assert.Assert(t, !preemptingCoversExcessQueue.tryAcquirePreemption(), "preemption must not fire when preempting covers excess")
+	assert.Assert(t, !preemptingCoversExcessQueue.quotaPreemptionStartTime.IsZero(), "start time must remain set when only preempting covers excess")
 
 	// successful acquisition sets isQuotaPreemptionRunning to true.
 	// re-arm parent: table test called setQuotaPreemptionState(false) which cleared the start time.

@@ -85,6 +85,17 @@ func waitForServerReady(t *testing.T) {
 	assert.NilError(t, err, "webapp failed to start in 3 seconds")
 }
 
+func TestSetWebAppPort(t *testing.T) {
+	previous := webAppPort
+	SetWebAppPort(0)
+	t.Cleanup(func() { SetWebAppPort(previous) })
+
+	s := NewWebApp(&scheduler.ClusterContext{}, nil)
+	s.StartWebApp()
+	t.Cleanup(func() { assert.NilError(t, s.StopWebApp(), "failed to stop webapp") })
+	assert.Equal(t, s.httpServer.Addr, ":0")
+}
+
 func Test_RouterHandling(t *testing.T) {
 	s := NewWebApp(&scheduler.ClusterContext{}, nil)
 	s.StartWebApp()

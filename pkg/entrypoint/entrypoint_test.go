@@ -27,6 +27,7 @@ import (
 
 	"github.com/apache/yunikorn-core/pkg/log"
 	"github.com/apache/yunikorn-core/pkg/scheduler/objects"
+	"github.com/apache/yunikorn-core/pkg/webservice"
 
 	"go.uber.org/zap"
 	"gotest.tools/v3/assert"
@@ -54,6 +55,8 @@ func TestCustomLoggingConfiguration(t *testing.T) {
 	logger, err := config.Build()
 	assert.NilError(t, err, "zap Logger creation failed")
 	log.InitializeLogger(logger, &config)
+	// any free port, the tests of pkg/webservice use the default one
+	webservice.SetWebAppPort(0)
 	serviceContext := StartAllServices()
 	defer serviceContext.StopAll()
 	ykManagedLogger := log.Log(log.Core)

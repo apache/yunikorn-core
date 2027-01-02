@@ -389,35 +389,38 @@ func (qt *QueueTracker) unlink(hierarchy []string) bool {
 	return false
 }
 
-// decreaseTrackedResourceUsageDownwards queuePath either could be parent or leaf queue path.
-// If it is parent queue path, then reset resourceUsage and runningApplications for all child queues,
-// If it is leaf queue path, reset resourceUsage and runningApplications for queue trackers in this queue path.
-// Note: Lock free call. The Lock of the linked tracker (UserTracker and GroupTracker) should be held before calling this function.
-func (qt *QueueTracker) decreaseTrackedResourceUsageDownwards(hierarchy []string) map[string]bool {
-	// depth first: all the way to the leaf, ignore if not exists
-	// more than 1 in the slice means we need to recurse down
-	removedApplications := make(map[string]bool)
+// decreaseTrackedResourceUsageDownwards clears the target subtree and returns its
+// applications and usage so each ancestor can remove just that subtree's contribution.
+// The caller must hold the group tracker lock.
+func (qt *QueueTracker) decreaseTrackedResourceUsageDownwards(hierarchy []string) (map[string]bool, *resources.Resource) {
 	if len(hierarchy) > 1 {
-		childName := hierarchy[1]
-		if qt.childQueueTrackers[childName] != nil {
-			removedApplications = qt.childQueueTrackers[childName].decreaseTrackedResourceUsageDownwards(hierarchy[1:])
+		child := qt.childQueueTrackers[hierarchy[1]]
+		if child == nil {
+			return nil, nil
 		}
-	} else if len(hierarchy) <= 1 {
-		// reach end of hierarchy, remove all resources under this queue
-		removedApplications = qt.runningApplications
-		for childName, childQT := range qt.childQueueTrackers {
-			if len(childQT.runningApplications) > 0 && !resources.IsZero(childQT.resourceUsage) {
-				// runningApplications in parent queue should contain all the running applications in child queues,
-				// so we don't need to update removedApplications from child queue result.
-				childQT.decreaseTrackedResourceUsageDownwards([]string{childName})
-			}
+		apps, usage := child.decreaseTrackedResourceUsageDownwards(hierarchy[1:])
+		for app := range apps {
+			delete(qt.runningApplications, app)
+		}
+		if len(qt.runningApplications) == 0 {
+			qt.resourceUsage = nil
+		} else {
+			qt.resourceUsage.SubFrom(usage)
+			qt.resourceUsage.Prune()
+		}
+		return apps, usage
+	}
+
+	// The target already accounts for all its descendants.
+	apps, usage := qt.runningApplications, qt.resourceUsage
+	qt.runningApplications = make(map[string]bool)
+	qt.resourceUsage = nil
+	for _, child := range qt.childQueueTrackers {
+		if len(child.runningApplications) > 0 {
+			child.decreaseTrackedResourceUsageDownwards(nil)
 		}
 	}
-	if len(qt.runningApplications) > 0 && !resources.IsZero(qt.resourceUsage) {
-		qt.resourceUsage = nil
-		qt.runningApplications = make(map[string]bool)
-	}
-	return removedApplications
+	return apps, usage
 }
 
 // Note: Lock free call. The Lock of the linked tracker (UserTracker and GroupTracker) should be held before calling this function.

@@ -4592,8 +4592,9 @@ func TestUpdateAllocationWithQuotaPreemption(t *testing.T) {
 			// call quota preemption on root always
 			partition.root.TryQuotaPreemption()
 
-			// delay so that events are sent out
+			// time for an unexpected release to show up
 			time.Sleep(100 * time.Millisecond)
+			waitForReleaseEvents(t, testHandler, tt.releasedEvents)
 
 			if tt.allocResult == nil {
 				eventsList := testHandler.GetEvents()
@@ -4788,8 +4789,9 @@ func TestUpdateAllocationWithAskAndQuotaPreemption(t *testing.T) {
 			// call quota preemption on root always
 			partition.root.TryQuotaPreemption()
 
-			// delay so that events are sent out
+			// time for an unexpected release to show up
 			time.Sleep(100 * time.Millisecond)
+			waitForReleaseEvents(t, testHandler, tt.releasedEvents)
 
 			if tt.allocResult == nil {
 				eventsList := testHandler.GetEvents()

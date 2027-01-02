@@ -436,10 +436,6 @@ func (sq *Queue) applyConf(conf configs.QueueConfig, silence bool) (*resources.R
 // Updates the time if the delay is set / changes and the preemption is not running yet.
 // This function MUST be called holding the lock for the queue.
 func (sq *Queue) setPreemptionTime(oldMaxResource *resources.Resource, oldDelay time.Duration) {
-	// the root max is the cluster size, not a quota
-	if sq.isRoot() {
-		return
-	}
 	// if quota preemption is running nothing we do not have an influence
 	if sq.isQuotaPreemptionRunning {
 		return

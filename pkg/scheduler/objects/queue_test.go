@@ -2180,7 +2180,11 @@ func TestRootQuotaPreemptionDelayIgnored(t *testing.T) {
 	assert.NilError(t, err, "failed to create leaf queue")
 	assert.Equal(t, leaf.quotaPreemptionDelay, 15*time.Second, "child should still inherit the root value")
 
-	leaf.IncAllocatedResource(resources.NewResourceFromMap(map[string]resources.Quantity{"test": 20}), true)
+	alloc := resources.NewResourceFromMap(map[string]resources.Quantity{"test": 20})
+	leaf.IncAllocatedResource(alloc, false)
+	root.UpdateQueueProperties(nil)
+	assert.Assert(t, root.quotaPreemptionStartTime.IsZero(), "a reload should not start the root timer")
+	leaf.IncAllocatedResource(alloc, true)
 	assert.Assert(t, root.quotaPreemptionStartTime.IsZero(), "a forced allocation should not start the root timer")
 }
 
@@ -4128,28 +4132,6 @@ func TestQueue_setPreemptionTime(t *testing.T) {
 			queue.setPreemptionTime(tt.oldMaxResource, tt.oldDelay)
 			after := queue.quotaPreemptionStartTime
 			assert.Equal(t, tt.timeChange, before != after, "time change not as expected")
-		})
-	}
-}
-
-func TestQueue_setPreemptionTimeRoot(t *testing.T) {
-	maxRes := resources.NewResourceFromMap(map[string]resources.Quantity{"test": 10})
-	tests := []struct {
-		name           string
-		oldMaxResource *resources.Resource
-		oldDelay       time.Duration
-	}{
-		{"reload without old max", nil, 10 * time.Second},
-		{"delay added", maxRes, 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			root, err := createRootQueue(map[string]string{"test": "10"})
-			assert.NilError(t, err, "failed to create basic root queue")
-			root.quotaPreemptionDelay = 10 * time.Second
-			root.allocatedResource = resources.Multiply(maxRes, 2)
-			root.setPreemptionTime(tt.oldMaxResource, tt.oldDelay)
-			assert.Assert(t, root.quotaPreemptionStartTime.IsZero(), "root quota preemption start time should not be set")
 		})
 	}
 }

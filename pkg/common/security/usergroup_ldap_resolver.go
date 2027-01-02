@@ -304,11 +304,13 @@ func (lu LdapLookup) LDAPLookupGroupIds(osUser *user.User) ([]string, error) {
 
 	var groups []string
 	for _, entry := range sr.Entries {
-		attr := entry.GetAttributeValues("memberOf")
-		log.Log(log.Security).Debug("LDAP 'memberOf' attributes for user",
+		// LDAP attribute names are case insensitive
+		attr := entry.GetEqualFoldAttributeValues(lu.config.GroupAttr)
+		log.Log(log.Security).Debug("LDAP group attributes for user",
 			zap.String("user", osUser.Username),
+			zap.String("groupAttr", lu.config.GroupAttr),
 			zap.Strings("attributes", attr))
-		// range of the values in the memberOf attribute handles 0 or more entries
+		// range of the values in the group attribute handles 0 or more entries
 		for _, v := range attr {
 			// split the DN into parts, first part is the group name
 			// even if value has only one part s will be valid and have at least 1 entry

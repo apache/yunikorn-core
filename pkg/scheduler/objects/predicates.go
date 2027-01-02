@@ -28,20 +28,57 @@ import (
 )
 
 type predicateCheckResult struct {
-	allocationKey   string
-	nodeID          string
-	success         bool
-	index           int
-	victims         []*Allocation
-	predicateErrors map[string]int32
+	allocationKey        string
+	nodeID               string
+	success              bool
+	index                int
+	victimAllocationKeys []string
+	victims              []*Allocation
+	predicateErrors      map[string]int32
 }
 
 func (pcr *predicateCheckResult) betterThan(other *predicateCheckResult, victimsByNode map[string][]*Allocation) bool {
 	return pcr.getSolutionScore(victimsByNode) < other.getSolutionScore(victimsByNode)
 }
 
-// getSolutionScore scores the victims up to and including pcr.index. The index returned by the shim refers to the
-// victim list it was sent, so victimsByNode must hold that list and not the sorted allocations of the node.
+// resolveVictims returns the allocations selected by the shim, preserving the order in victimList.
+// When victimAllocationKeys is set, only matching keys are returned; otherwise it falls back to 0..index.
+// The shim refers to the victim list it was sent, so victimList (and victimsByNode) must hold that list
+// and not the sorted allocations of the node.
+func (pcr *predicateCheckResult) resolveVictims(victimList []*Allocation) ([]*Allocation, bool) {
+	if len(pcr.victimAllocationKeys) > 0 {
+		remainingVictimKeys := make(map[string]struct{}, len(pcr.victimAllocationKeys))
+		for _, key := range pcr.victimAllocationKeys {
+			remainingVictimKeys[key] = struct{}{}
+		}
+		resolved := make([]*Allocation, 0, len(remainingVictimKeys))
+		for _, victim := range victimList {
+			key := victim.GetAllocationKey()
+			if _, ok := remainingVictimKeys[key]; ok {
+				resolved = append(resolved, victim)
+				delete(remainingVictimKeys, key)
+				if len(remainingVictimKeys) == 0 {
+					break
+				}
+			}
+		}
+		if len(remainingVictimKeys) > 0 {
+			return nil, false
+		}
+		return resolved, true
+	}
+
+	if pcr.index < 0 {
+		return nil, true
+	}
+	if pcr.index >= len(victimList) {
+		return nil, false
+	}
+	return victimList[:pcr.index+1], true
+}
+
+// getSolutionScore scores the victims returned by the shim. Using resolveVictims ensures reprieved
+// pods are excluded when victimAllocationKeys is populated, while falling back to 0..index otherwise.
 func (pcr *predicateCheckResult) getSolutionScore(victimsByNode map[string][]*Allocation) uint64 {
 	if pcr == nil || !pcr.success {
 		return scoreUnfit
@@ -51,16 +88,13 @@ func (pcr *predicateCheckResult) getSolutionScore(victimsByNode map[string][]*Al
 		return scoreUnfit
 	}
 
-	var score uint64 = 0
-	if pcr.index < 0 {
-		return score
-	}
-	if pcr.index >= len(victims) {
-		// shouldn't happen
+	resolved, valid := pcr.resolveVictims(victims)
+	if !valid {
 		return scoreUnfit
 	}
-	for i := 0; i <= pcr.index; i++ {
-		victim := victims[i]
+
+	var score uint64 = 0
+	for _, victim := range resolved {
 		if victim.IsOriginator() {
 			score |= scoreOriginator
 		}
@@ -68,7 +102,7 @@ func (pcr *predicateCheckResult) getSolutionScore(victimsByNode map[string][]*Al
 			score |= scoreNoPreempt
 		}
 	}
-	score += uint64(pcr.index) + 1 // need to add 1 to differentiate between no preemption and preempt 1 container
+	score += uint64(len(resolved)) // differentiates no preemption (0) from preempting 1+ containers
 
 	return score
 }
@@ -95,22 +129,20 @@ func (pcr *predicateCheckResult) populateVictims(victimsByNode map[string][]*All
 		return
 	}
 
-	// abort if index is too large
-	if pcr.index >= len(victimList) {
-		log.Log(log.SchedPreemption).Warn("BUG: Got invalid index into allocation list",
+	resolved, valid := pcr.resolveVictims(victimList)
+	if !valid {
+		log.Log(log.SchedPreemption).Warn("BUG: Got invalid victim selection for allocation list",
 			zap.String("nodeID", pcr.nodeID),
 			zap.Int("index", pcr.index),
+			zap.Strings("victimAllocationKeys", pcr.victimAllocationKeys),
 			zap.Int("length", len(victimList)))
 		pcr.success = false
 		pcr.index = -1
 		return
 	}
 
-	pcr.victims = make([]*Allocation, 0)
-	for i := 0; i <= pcr.index; i++ {
-		victim := victimList[i]
-		pcr.victims = append(pcr.victims, victim)
-	}
+	pcr.victims = make([]*Allocation, 0, len(resolved))
+	pcr.victims = append(pcr.victims, resolved...)
 }
 
 func (p *predicateCheckResult) String() string {

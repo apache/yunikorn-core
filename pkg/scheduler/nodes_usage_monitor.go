@@ -25,10 +25,14 @@ import (
 	"github.com/apache/yunikorn-core/pkg/metrics"
 )
 
+// nodeUsageRanges is the number of usage ranges the node resource usage is reported in
+const nodeUsageRanges = 10
+
 type nodesResourceUsageMonitor struct {
-	done   chan struct{}
-	ticker *time.Ticker
-	cc     *ClusterContext
+	done     chan struct{}
+	ticker   *time.Ticker
+	cc       *ClusterContext
+	reported map[string]bool // resource types reported in the last run, only used by runOnce
 }
 
 func newNodesResourceUsageMonitor(scheduler *ClusterContext) *nodesResourceUsageMonitor {
@@ -55,15 +59,32 @@ func (m *nodesResourceUsageMonitor) start() {
 }
 
 func (m *nodesResourceUsageMonitor) runOnce() {
+	// the metric has no partition label: add up the usage of all partitions
+	usageMap := make(map[string][]int)
 	for _, p := range m.cc.GetPartitionMapClone() {
-		usageMap := p.calculateNodesResourceUsage()
-		if len(usageMap) > 0 {
-			for resourceName, usageBuckets := range usageMap {
-				for idx, bucketValue := range usageBuckets {
-					metrics.GetSchedulerMetrics().SetNodeResourceUsage(resourceName, idx, float64(bucketValue))
-				}
+		for resourceName, usageBuckets := range p.calculateNodesResourceUsage() {
+			total, ok := usageMap[resourceName]
+			if !ok {
+				total = make([]int, nodeUsageRanges)
+				usageMap[resourceName] = total
+			}
+			for idx, bucketValue := range usageBuckets {
+				total[idx] += bucketValue
 			}
 		}
+	}
+	// no node has a resource type that was reported before: reset its ranges to 0
+	for resourceName := range m.reported {
+		if _, ok := usageMap[resourceName]; !ok {
+			usageMap[resourceName] = make([]int, nodeUsageRanges)
+		}
+	}
+	m.reported = make(map[string]bool, len(usageMap))
+	for resourceName, usageBuckets := range usageMap {
+		for idx, bucketValue := range usageBuckets {
+			metrics.GetSchedulerMetrics().SetNodeResourceUsage(resourceName, idx, float64(bucketValue))
+		}
+		m.reported[resourceName] = true
 	}
 }
 

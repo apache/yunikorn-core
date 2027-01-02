@@ -1608,7 +1608,7 @@ func (pc *PartitionContext) calculateNodesResourceUsage() map[string][]int {
 				v := math.Min(resourceAllocated/float64(total), 1)
 				idx := int(math.Dim(math.Ceil(v*10), 1))
 				if dist, ok := mapResult[name]; !ok {
-					newDist := make([]int, 10)
+					newDist := make([]int, nodeUsageRanges)
 					for i := range newDist {
 						newDist[i] = 0
 					}

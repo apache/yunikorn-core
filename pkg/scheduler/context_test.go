@@ -21,7 +21,6 @@ package scheduler
 import (
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -335,6 +334,41 @@ func TestContext_ProcessNode(t *testing.T) {
 	if node == nil {
 		t.Fatalf("expected node to be added skipping nil node in list")
 	}
+}
+
+func TestContextUnknownPartitionNodeMetrics(t *testing.T) {
+	sm := metrics.GetSchedulerMetrics()
+	sm.Reset()
+	t.Cleanup(sm.Reset)
+	context := createTestContext(t, pName)
+	defer context.Stop()
+
+	// A registered draining node contributes to both active and draining.
+	assert.NilError(t, context.addNode(getNodeInfoForAddingNode(), false))
+	partition := context.GetPartition(pName)
+	capacity := partition.GetTotalPartitionResource()
+	assert.Assert(t, checkFailedNodes(sm).Succeeded)
+
+	handler, ok := context.rmEventHandler.(*mockEventHandler)
+	assert.Assert(t, ok)
+	for i, action := range []si.NodeInfo_ActionFromRM{si.NodeInfo_CREATE, si.NodeInfo_CREATE_DRAIN} {
+		node := getNodeInfoForAddingNode()
+		node.NodeID = fmt.Sprintf("rejected-%d", i)
+		node.Action = action
+		node.Attributes[siCommon.NodePartition] = fmt.Sprintf("missing-%d", i)
+		context.processNodes(&si.NodeRequest{Nodes: []*si.NodeInfo{node}})
+		assert.Equal(t, len(handler.rejectedNodes), i+1)
+		assert.Equal(t, handler.rejectedNodes[i].NodeID, node.NodeID)
+		verifyMetrics(t, float64(i+1), "failed")
+	}
+
+	assert.Equal(t, len(handler.acceptedNodes), 0)
+	assert.Assert(t, !checkFailedNodes(sm).Succeeded)
+	verifyMetrics(t, 1, metrics.NodeActive)
+	verifyMetrics(t, 1, metrics.NodeDraining)
+	assert.Equal(t, len(context.GetPartitionMapClone()), 1)
+	assert.Equal(t, partition.GetTotalNodeCount(), 1)
+	assert.Assert(t, resources.Equals(capacity, partition.GetTotalPartitionResource()))
 }
 
 func TestContextDrainingNodeMetrics(t *testing.T) {
@@ -754,13 +788,14 @@ func getNodeInfoForUpdatingNode(action si.NodeInfo_ActionFromRM) *si.NodeInfo {
 }
 
 func verifyMetrics(t *testing.T, expectedCounter float64, expectedState string) {
+	t.Helper()
 	mfs, err := prometheus.DefaultGatherer.Gather()
 	assert.NilError(t, err)
 
 	var checked bool
 outer:
 	for _, metric := range mfs {
-		if strings.Contains(metric.GetName(), "yunikorn_scheduler_node") {
+		if metric.GetName() == "yunikorn_scheduler_node" {
 			assert.Equal(t, dto.MetricType_GAUGE, metric.GetType())
 			for _, m := range metric.Metric {
 				if len(m.GetLabel()) == 1 &&

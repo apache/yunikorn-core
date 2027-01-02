@@ -2210,6 +2210,21 @@ func TestCalculateAbsUsedCapacity(t *testing.T) {
 			used:     partialResource,
 			expected: NewResourceFromMap(map[string]Quantity{"memory": 50}),
 		},
+		"exact and fractional percentages": {
+			capacity: NewResourceFromMap(map[string]Quantity{"vcore": 1000, "memory": 1000}),
+			used:     NewResourceFromMap(map[string]Quantity{"vcore": 290, "memory": 289}),
+			expected: NewResourceFromMap(map[string]Quantity{"vcore": 29, "memory": 28}),
+		},
+		"just below full capacity": {
+			capacity: NewResourceFromMap(map[string]Quantity{"memory": math.MaxInt64}),
+			used:     NewResourceFromMap(map[string]Quantity{"memory": math.MaxInt64 - 1}),
+			expected: NewResourceFromMap(map[string]Quantity{"memory": 99}),
+		},
+		"above capacity": {
+			capacity: NewResourceFromMap(map[string]Quantity{"vcore": 2, "memory": 100}),
+			used:     NewResourceFromMap(map[string]Quantity{"vcore": 3, "memory": math.MaxInt64}),
+			expected: NewResourceFromMap(map[string]Quantity{"vcore": 150, "memory": math.MaxInt32}),
+		},
 		"positive limit": {
 			capacity: NewResourceFromMap(map[string]Quantity{"memory": 1}),
 			used:     NewResourceFromMap(map[string]Quantity{"memory": math.MaxInt64}),

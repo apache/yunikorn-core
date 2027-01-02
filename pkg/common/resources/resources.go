@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -1146,15 +1147,15 @@ func CalculateAbsUsedCapacity(capacity, used *Resource) *Resource {
 		// below 0 should never happen
 		case capResource <= 0:
 			absResValue = 100
-		// calculate percentage: never wraps, could overflow int64 due to percentage conversion ONLY
 		default:
-			div := (float64(usedResource) / float64(capResource)) * 100
-			// we really do not want to show a percentage value that is larger than a 32-bit integer.
-			// even that is already really large and could easily lead to UI render issues.
-			if div > float64(math.MaxInt32) {
+			// Divide the full product so an exact percentage is not rounded down by float64.
+			hi, lo := bits.Mul64(uint64(usedResource), 100)
+			if hi >= uint64(capResource) {
+				// The quotient would overflow Div64 and already exceeds the display limit.
 				absResValue = math.MaxInt32
 			} else {
-				absResValue = int64(div)
+				percent, _ := bits.Div64(hi, lo, uint64(capResource))
+				absResValue = int64(min(percent, math.MaxInt32))
 			}
 		}
 		absResource.Resources[resourceName] = Quantity(absResValue)

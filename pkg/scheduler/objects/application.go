@@ -870,7 +870,7 @@ func (sa *Application) UpdateAllocationResources(alloc *Allocation, isQuotaPreem
 		// update allocated resources
 		sa.allocatedResource = resources.Add(sa.allocatedResource, delta)
 		sa.allocatedResource.Prune()
-		sa.queue.IncAllocatedResource(delta, isQuotaPreemptionEnabled)
+		existing.resize(newResource, delta, sa.queue, isQuotaPreemptionEnabled)
 
 		// update user usage
 		sa.incUserResourceUsage(delta)
@@ -888,6 +888,7 @@ func (sa *Application) UpdateAllocationResources(alloc *Allocation, isQuotaPreem
 		sa.pending = resources.Add(sa.pending, delta)
 		sa.pending.Prune()
 		sa.queue.incPendingResource(delta)
+		existing.SetAllocatedResource(newResource)
 		log.Log(log.SchedApplication).Info("updated pending resources for application",
 			zap.String("appID", sa.ApplicationID),
 			zap.String("user", sa.user.User),
@@ -898,8 +899,6 @@ func (sa *Application) UpdateAllocationResources(alloc *Allocation, isQuotaPreem
 			zap.Stringer("delta", delta))
 	}
 
-	// update the allocation itself
-	existing.SetAllocatedResource(newResource)
 	return nil
 }
 
@@ -1060,6 +1059,21 @@ func (sa *Application) RollbackAllocation(allocKey string) (*Allocation, error) 
 	ask.SetNodeID("")
 
 	res := ask.GetAllocatedResource()
+	// The ask is pending and cannot be bound again while we hold the app
+	// lock. Settle this binding before node listeners can trigger a quota check.
+	preempted := ask.IsPreempted()
+	if preempted {
+		ask.MarkUnPreempted()
+	}
+	if err := sa.queue.decAllocatedResource(res, preempted); err != nil {
+		if preempted {
+			sa.queue.DecPreemptingResource(res)
+		}
+		log.Log(log.SchedApplication).Warn("failed to release resources from queue during rollback",
+			zap.String("appID", sa.ApplicationID),
+			zap.String("allocationKey", allocKey),
+			zap.Error(err))
+	}
 	if ask.IsPlaceholder() {
 		// we rollback this placeholder and it will get allocated again so remove it from overall total allocated also
 		sa.placeholderTotal = resources.Sub(sa.placeholderTotal, res)
@@ -2471,6 +2485,7 @@ func (sa *Application) removeAllocationInternal(allocationKey string, releaseTyp
 		}
 	}
 	// Aggregate the resources used by this alloc to the application's resource tracker
+	alloc.markRemoved()
 	sa.trackCompletedResource(alloc)
 
 	sa.decUserResourceUsage(alloc.GetAllocatedResource(), removeApp)
@@ -2505,6 +2520,7 @@ func (sa *Application) RemoveAllAllocations() []*Allocation {
 		}
 		allocationsToRelease = append(allocationsToRelease, alloc)
 		// Aggregate the resources used by this alloc to the application's user resource tracker
+		alloc.markRemoved()
 		sa.trackCompletedResource(alloc)
 		sa.appEvents.SendRemoveAllocationEvent(sa.ApplicationID, alloc.allocationKey, alloc.GetAllocatedResource(), si.TerminationType_STOPPED_BY_RM)
 	}

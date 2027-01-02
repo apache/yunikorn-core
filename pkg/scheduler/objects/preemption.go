@@ -19,6 +19,7 @@
 package objects
 
 import (
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -559,6 +560,7 @@ func (p *Preemptor) tryNodes() (string, []*Allocation, bool) {
 }
 
 func (p *Preemptor) TryPreemption() (*AllocationResult, bool) {
+	snapshot := deallocationSequence.Load()
 	// validate that sufficient capacity can be freed
 	if !p.checkPreemptionQueueGuarantees() {
 		p.ask.LogAllocationFailure(common.PreemptionDoesNotGuarantee, true)
@@ -646,53 +648,8 @@ func (p *Preemptor) TryPreemption() (*AllocationResult, bool) {
 		return nil, false
 	}
 
-	// Has any victim released?
-	// (Placeholder ?) Allocation chosen as victim earlier in the beginning of preemption cycle but released in the meantime also should be prevented from
-	// proceeding further to avoid choosing the same allocation which is already at the verge of replacement process for this current preemption cycle.
-	var preemptedVictims []*Allocation
-	for _, victim := range finalVictims {
-		err := victim.MarkPreempted()
-		if err != nil {
-			log.Log(log.SchedPreemption).Info("Victim is already released, so marking earlier allocations as un preempted and not moving forward further on this preemption",
-				zap.String("askApplicationID", p.ask.applicationID),
-				zap.String("askAllocationKey", p.ask.allocationKey),
-				zap.String("victimApplicationID", victim.GetApplicationID()),
-				zap.String("victimAllocationKey", victim.GetAllocationKey()),
-				zap.Error(err))
-			// revert preempted victims (if any) to old state
-			for _, v := range preemptedVictims {
-				v.MarkUnPreempted()
-			}
-			// victim already released, so preemption doesn't help
-			p.ask.LogAllocationFailure(common.PreemptionVictimsReleased, true)
-			return nil, false
-		}
-		preemptedVictims = append(preemptedVictims, victim)
-	}
-
-	// preempt the victims
-	for _, victim := range finalVictims {
-		if !victim.IsForeign() {
-			if victimQueue := p.queue.GetQueueByAppID(victim.GetApplicationID()); victimQueue != nil {
-				victimQueue.IncPreemptingResource(victim.GetAllocatedResource())
-				log.Log(log.SchedPreemption).Info("Preempting task",
-					zap.String("askApplicationID", p.ask.applicationID),
-					zap.String("askAllocationKey", p.ask.allocationKey),
-					zap.String("victimQueue", p.queue.Name),
-					zap.String("victimApplicationID", victim.GetApplicationID()),
-					zap.String("victimAllocationKey", victim.GetAllocationKey()),
-					zap.Stringer("victimAllocatedResource", victim.GetAllocatedResource()),
-					zap.String("victimNodeID", victim.GetNodeID()),
-					zap.String("victimQueue", victimQueue.Name),
-				)
-				victim.SendPreemptedBySchedulerEvent(p.ask.allocationKey, p.ask.applicationID, p.application.queuePath)
-			} else {
-				log.Log(log.SchedPreemption).Warn("BUG: Queue not found for preemption victim",
-					zap.String("queue", p.queue.Name),
-					zap.String("victimApplicationID", victim.GetApplicationID()),
-					zap.String("victimAllocationKey", victim.GetAllocationKey()))
-			}
-		}
+	if !preemptVictims(finalVictims, p.ask, p.queue, snapshot) {
+		return nil, false
 	}
 
 	// mark ask as having triggered preemption so that we don't preempt again
@@ -709,6 +666,64 @@ func (p *Preemptor) TryPreemption() (*AllocationResult, bool) {
 		zap.Int("collected victim count", len(nodeVictims)+len(extraVictims)),
 		zap.Int("preempted victim count", len(finalVictims)))
 	return newReservedAllocationResult(nodeID, p.ask), true
+}
+
+// A partial set of victims may no longer make the ask fit. Notify the RM
+// only if all victims could be marked, and undo earlier charges on failure.
+func preemptVictims(victims []*Allocation, ask *Allocation, queue *Queue, snapshot uint64) bool {
+	if slices.ContainsFunc(victims, func(v *Allocation) bool { return !v.IsForeign() }) {
+		finish := queue.tryStartPreemption(false)
+		if finish == nil {
+			// A quota check is still choosing victims. Allow the next
+			// scheduling cycle to retry without the failed-attempt delay.
+			ask.setPreemptCheckTime(time.Time{})
+			return false
+		}
+		defer finish()
+	}
+	type markedVictim struct {
+		allocation *Allocation
+		queue      *Queue
+	}
+	marked := make([]markedVictim, 0, len(victims))
+	for _, victim := range victims {
+		var victimQueue *Queue
+		if !victim.IsForeign() {
+			victimQueue = queue.GetQueueByAppID(victim.GetApplicationID())
+		}
+		if !victim.tryPreempt(victimQueue, snapshot) {
+			break
+		}
+		marked = append(marked, markedVictim{victim, victimQueue})
+	}
+	// A victim in another application may have rolled back while we
+	// marked the others. Validate the batch before publishing events.
+	if len(marked) != len(victims) || slices.ContainsFunc(victims, func(v *Allocation) bool {
+		return !v.preemptionStillValid(snapshot)
+	}) {
+		log.Log(log.SchedPreemption).Info("Victim no longer available for preemption",
+			zap.String("askAllocationKey", ask.GetAllocationKey()))
+		for _, entry := range marked {
+			entry.allocation.cancelPreemption(entry.queue, snapshot)
+		}
+		ask.LogAllocationFailure(common.PreemptionVictimsReleased, true)
+		return false
+	}
+	for _, entry := range marked {
+		if entry.queue != nil {
+			victim := entry.allocation
+			log.Log(log.SchedPreemption).Info("Preempting task",
+				zap.String("askApplicationID", ask.applicationID),
+				zap.String("askAllocationKey", ask.allocationKey),
+				zap.String("victimApplicationID", victim.GetApplicationID()),
+				zap.String("victimAllocationKey", victim.GetAllocationKey()),
+				zap.Stringer("victimAllocatedResource", victim.GetAllocatedResource()),
+				zap.String("victimNodeID", victim.GetNodeID()),
+				zap.String("victimQueue", entry.queue.Name))
+			victim.SendPreemptedBySchedulerEvent(ask.allocationKey, ask.applicationID, queue.QueuePath)
+		}
+	}
+	return true
 }
 
 func (p *Preemptor) hasPreemptionShortfall(nodeID string, nodeVictimsResource *resources.Resource, totalVictimsResource *resources.Resource) bool {

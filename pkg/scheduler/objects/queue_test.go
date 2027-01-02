@@ -707,6 +707,47 @@ func TestRemoveApplication(t *testing.T) {
 	assert.Assert(t, resources.IsZero(root.allocatedResource), "root queue allocated resource not updated correctly")
 }
 
+func TestRemoveApplicationDuringPreemption(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marked=%t", marked), func(t *testing.T) {
+			setupUGM()
+			defer setupUGM()
+			root, err := createRootQueue(map[string]string{"first": "20"})
+			assert.NilError(t, err)
+			leaf, err := createManagedQueue(root, "leaf", false, nil)
+			assert.NilError(t, err)
+			app := newApplication(appID1, "default", leaf.QueuePath)
+			app.SetQueue(leaf)
+			leaf.AddApplication(app)
+
+			res := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+			victim := newAllocationWithKey("victim", appID1, nodeID1, res)
+			assert.NilError(t, app.RecoverAllocationAsk(victim))
+			assert.NilError(t, app.AddAllocation(victim))
+			leaf.IncAllocatedResource(res, false)
+			other := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 3})
+			leaf.IncPreemptingResource(other)
+
+			snapshot := deallocationSequence.Load()
+			if marked {
+				assert.Assert(t, victim.tryPreempt(leaf, snapshot))
+			}
+			// Partition removal detaches the queue before removing the allocations.
+			app.RemoveAllocationAsk("")
+			leaf.RemoveApplication(app)
+			if marked {
+				victim.cancelPreemption(leaf, snapshot)
+				assert.Check(t, victim.IsPreempted(), "preserve the completed usage classification")
+			} else {
+				assert.Check(t, !victim.tryPreempt(leaf, snapshot), "stale selection charged a detached allocation")
+			}
+			app.RemoveAllAllocations()
+			assert.Check(t, resources.Equals(leaf.GetPreemptingResource(), other))
+			assert.Check(t, resources.Equals(root.GetPreemptingResource(), other))
+		})
+	}
+}
+
 func TestRemoveApplicationAllocatingAccepted(t *testing.T) {
 	// create the root
 	root, err := createRootQueue(nil)
@@ -3047,6 +3088,79 @@ func TestQuotaPreemptionSettings(t *testing.T) {
 			assert.Equal(t, parent.tryAcquirePreemption(), false)
 		})
 	}
+}
+
+func TestQuotaPreemptionDuringVictimBatch(t *testing.T) {
+	for _, cancel := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cancel=%t", cancel), func(t *testing.T) {
+			setupUGM()
+			root, err := createRootQueue(map[string]string{"first": "20"})
+			assert.NilError(t, err)
+			leaf, err := createManagedQueue(root, "leaf", false, map[string]string{"first": "5"})
+			assert.NilError(t, err)
+			unit := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+			first := createAllocation("first", appID1, nodeID1, true, false, 0, false, unit)
+			other := createAllocation("other", appID1, nodeID2, true, false, -1, false, unit)
+			assignAllocationsToQueue(t, []*Allocation{first, other}, leaf)
+			deadline := time.Now()
+			leaf.quotaPreemptionStartTime = deadline
+			assertQuotaDeferred := func() {
+				t.Helper()
+				root.TryQuotaPreemption()
+				assert.Assert(t, !leaf.getQuotaPreemptionRunning())
+				assert.Equal(t, leaf.quotaPreemptionStartTime, deadline)
+			}
+
+			// A batch can still fail after charging its first victim.
+			finish := root.tryStartPreemption(false)
+			assert.Assert(t, finish != nil)
+			snapshot := deallocationSequence.Load()
+			assert.Assert(t, first.tryPreempt(leaf, snapshot))
+			assertQuotaDeferred()
+			if cancel {
+				first.cancelPreemption(leaf, snapshot)
+				// The excess is visible again, but the batch is still active.
+				assertQuotaDeferred()
+			}
+			finish()
+
+			// Only a cancelled batch needs a replacement victim.
+			root.TryQuotaPreemption()
+			assert.NilError(t, common.WaitForCondition(time.Millisecond, time.Second, func() bool {
+				return !leaf.getQuotaPreemptionRunning()
+			}))
+			if cancel {
+				assert.Assert(t, leaf.quotaPreemptionStartTime.IsZero())
+			} else {
+				// The in-flight victim covers the excess, so the deadline is preserved.
+				assert.Equal(t, leaf.quotaPreemptionStartTime, deadline)
+			}
+			assert.Equal(t, first.IsPreempted(), !cancel)
+			assert.Equal(t, other.IsPreempted(), cancel)
+			assert.Assert(t, resources.Equals(root.GetPreemptingResource(), unit))
+		})
+	}
+}
+
+func TestVictimBatchDuringQuotaPreemption(t *testing.T) {
+	mapping := NewAppQueueMapping()
+	root, err := createRootQueueWithAppQueueMapping(nil, mapping)
+	assert.NilError(t, err)
+	leaf, err := createManagedQueueWithAppQueueMapping(root, "leaf", false, nil, mapping)
+	assert.NilError(t, err)
+	mapping.AddAppQueueMapping(appID1, leaf)
+	unit := resources.NewResourceFromMap(map[string]resources.Quantity{"first": 5})
+	victim := newAllocationWithKey("victim", appID1, nodeID1, unit)
+	ask := newAllocationAsk("ask", appID2, unit)
+	ask.UpdatePreemptCheckTime()
+	finish := leaf.tryStartPreemption(true)
+	assert.Assert(t, finish != nil)
+	assert.Assert(t, !preemptVictims([]*Allocation{victim}, ask, root, deallocationSequence.Load()))
+	assert.Assert(t, !victim.IsPreempted() && ask.GetPreemptCheckTime().IsZero())
+	assert.Equal(t, len(ask.GetAllocationLog()), 0)
+	finish()
+	assert.Assert(t, preemptVictims([]*Allocation{victim}, ask, root, deallocationSequence.Load()))
+	assert.Assert(t, resources.Equals(leaf.GetPreemptingResource(), unit))
 }
 
 //nolint:funlen // Table-driven test cases co-located for tryAcquirePreemption scenarios.

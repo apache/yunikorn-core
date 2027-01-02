@@ -327,7 +327,7 @@ func TestRemoveNodeWithAllocationInProgress(t *testing.T) {
 	defer metrics.GetSchedulerMetrics().Reset()
 	defer metrics.GetQueueMetrics(defQueue).Reset()
 
-	app := newApplication(appID1, "default", defQueue)
+	app, handler := newApplicationWithHandler(appID1, "default", defQueue)
 	err = partition.AddApplication(app)
 	assert.NilError(t, err, "add application to partition shouldn't have failed")
 	setupNode(t, nodeID1, partition, resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": 10000}))
@@ -344,6 +344,41 @@ func TestRemoveNodeWithAllocationInProgress(t *testing.T) {
 	partition.removeNode(nodeID1)
 	assert.Assert(t, partition.allocate(result) == nil, "allocation on a removed node shouldn't be confirmed")
 	assert.Assert(t, resources.Equals(app.GetPendingResource(), appRes), "ask wasn't put back to pending")
+	// The same ask is reused on a new node. It must still be eligible for
+	// preemption, even though its first placement was removed.
+	setupNode(t, nodeID2, partition, appRes.Clone())
+	retry := partition.tryAllocate()
+	assert.Assert(t, retry != nil && retry.Request == result.Request)
+	assert.Equal(t, retry.NodeID, nodeID2)
+
+	// Restore queue headroom, but keep the required node full.
+	setupNode(t, nodeID1, partition, appRes.Clone())
+	next := newAllocationAsk(allocKey2, appID1, appRes)
+	next.SetRequiredNode(nodeID2)
+	assert.NilError(t, app.AddAllocationAsk(next))
+	assert.Assert(t, partition.tryAllocate() == nil)
+	assert.Equal(t, app.NodeReservedForAsk(allocKey2), nodeID2)
+	assert.Assert(t, partition.tryReservedAllocate() == nil)
+	assert.Assert(t, retry.Request.IsPreempted() && next.HasTriggeredPreemption())
+	assert.Assert(t, resources.Equals(app.GetQueue().GetPreemptingResource(), appRes))
+	assert.Assert(t, resources.Equals(partition.root.GetPreemptingResource(), appRes))
+	var releases int
+	for _, event := range handler.GetEvents() {
+		if release, ok := event.(*rmevent.RMReleaseAllocationEvent); ok {
+			for _, victim := range release.ReleasedAllocations {
+				if victim.AllocationKey == allocKey && victim.TerminationType == si.TerminationType_PREEMPTED_BY_SCHEDULER {
+					releases++
+				}
+			}
+		}
+	}
+	assert.Equal(t, releases, 1)
+
+	// Losing the new node must also settle this binding's preemption.
+	queue := app.GetQueue()
+	partition.removeNode(nodeID2)
+	assert.Check(t, resources.IsZero(queue.GetPreemptingResource()))
+	assert.Check(t, resources.IsZero(partition.root.GetPreemptingResource()))
 }
 
 // test with a replacement of a placeholder: placeholder and real on the same node that gets removed
@@ -5966,6 +6001,10 @@ func TestForeignAllocation(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Assert(t, node.GetAllocation(foreignAlloc1).IsPreempted(), "node foreign allocation lost preempted state")
 	assert.Assert(t, partition.foreignAllocs[foreignAlloc1].IsPreempted(), "partition foreign allocation lost preempted state")
+	// A cancellation can still refer to the object from before the update.
+	update.MarkUnPreempted()
+	assert.Check(t, !node.GetAllocation(foreignAlloc1).IsPreempted())
+	assert.Check(t, !partition.foreignAllocs[foreignAlloc1].IsPreempted())
 	update = updatePreempted
 
 	// simulate update error
@@ -6045,8 +6084,7 @@ func TestRemoveForeignAllocationNotifyWithoutLock(t *testing.T) {
 	assert.Assert(t, !listener.locked, "partition lock held while notifying the node listeners")
 }
 
-// TestForeignAllocationMarkPreemptedError tests the error handling when marking a released allocation as preempted
-func TestForeignAllocationMarkPreemptedError(t *testing.T) {
+func TestReleasedForeignAllocationUpdate(t *testing.T) {
 	setupUGM()
 	partition, err := newBasePartition()
 	assert.NilError(t, err, "partition create failed")
@@ -6075,16 +6113,13 @@ func TestForeignAllocationMarkPreemptedError(t *testing.T) {
 	// Mark the update allocation as released before updating
 	assert.NilError(t, updateReq.SetReleased(true))
 
-	// When UpdateAllocation is called with the preempted existing allocation and
-	// a released new allocation, getOrStoreForeignAlloc will try to MarkPreempted
-	// on the new allocation, which will fail gracefully with an error
+	// Released updates must be stored without inheriting the preemption mark.
 	reqCreated, allocCreated, err = partition.UpdateAllocation(updateReq)
 	assert.Assert(t, !reqCreated)
 	assert.Assert(t, !allocCreated)
-	assert.NilError(t, err, "UpdateAllocation should not error even if MarkPreempted fails")
-
-	// The foreign allocation in the partition map should still be updated to the new one
-	// even though MarkPreempted failed
+	assert.NilError(t, err)
+	assert.Check(t, updateReq.IsReleased() && !updateReq.IsPreempted())
+	assert.Check(t, node.GetAllocation(foreignAlloc1) == updateReq)
 	assert.Assert(t, partition.foreignAllocs[foreignAlloc1] == updateReq, "partition foreignAllocs map should be updated with new allocation")
 }
 
@@ -6320,6 +6355,151 @@ func TestRemoveAllocationSchedulingFailedOnRM(t *testing.T) {
 	assert.Assert(t, node.GetAllocation(allocKey) == nil, "node should not have the allocation after rollback")
 	assert.Assert(t, resources.IsZero(partition.GetQueue(defQueue).GetAllocatedResource()), "queue allocated resource should be zero after rollback")
 	assert.Assert(t, resources.StrictlyGreaterThanZero(app.GetPendingResource()), "ask should be pending again after rollback")
+}
+
+type rollbackListener struct {
+	onUpdate func()
+}
+
+func (l *rollbackListener) NodeUpdated(_ *objects.Node) {
+	l.onUpdate()
+}
+
+func TestRemoveAllocationSchedulingFailedOnRMThenPreempted(t *testing.T) {
+	for _, cpu := range []int64{8000, 6000, 9000} {
+		t.Run(fmt.Sprintf("%dm", cpu), func(t *testing.T) {
+			setupUGM()
+			partition := createQueuesNodes(t)
+			defer partition.userGroupCache.Stop()
+
+			const leaf = "root.parent.sub-leaf"
+			app, _ := newApplicationWithHandler(appID1, "default", leaf)
+			assert.NilError(t, partition.AddApplication(app))
+			res, err := resources.NewResourceFromConf(map[string]string{"vcore": "8"})
+			assert.NilError(t, err)
+			victim := newAllocationAsk(allocKey, appID1, res)
+			assert.NilError(t, app.AddAllocationAsk(victim))
+			result := partition.tryAllocate()
+			assert.Assert(t, result != nil && result.Request == victim)
+
+			// Reserve the same node for a second ask to trigger preemption of the first.
+			next := newAllocationAsk(allocKey2, appID1, res)
+			next.SetRequiredNode(result.NodeID)
+			assert.NilError(t, app.AddAllocationAsk(next))
+			assert.Assert(t, partition.tryAllocate() == nil)
+			assert.Assert(t, partition.tryReservedAllocate() == nil)
+			assert.Assert(t, victim.IsPreempted())
+			assert.Assert(t, resources.Equals(app.GetQueue().GetPreemptingResource(), res))
+
+			// A victim can change size while its preemption is outstanding.
+			updated := resources.NewResourceFromMap(map[string]resources.Quantity{"vcore": resources.Quantity(cpu)})
+			if !resources.Equals(res, updated) {
+				_, _, err = partition.UpdateAllocation(newAllocation(allocKey, appID1, result.NodeID, updated))
+				assert.NilError(t, err)
+			}
+			paths := []string{leaf, "root.parent", "root"}
+			for _, path := range paths {
+				assert.Check(t, resources.Equals(partition.GetQueue(path).GetPreemptingResource(), updated))
+			}
+
+			// Binding fails before the shim confirms the preemption.
+			release := &si.AllocationRelease{
+				PartitionName:   partition.Name,
+				ApplicationID:   appID1,
+				AllocationKey:   allocKey,
+				TerminationType: si.TerminationType_SCHEDULING_FAILED_ON_RM,
+			}
+			// Quota preemption can run during node notification. Clearing only
+			// the preempting charge would make the queue appear over quota.
+			var notified bool
+			node := partition.GetNode(result.NodeID)
+			node.AddListener(&rollbackListener{onUpdate: func() {
+				notified = true
+				for _, path := range paths {
+					queue := partition.GetQueue(path)
+					assert.Check(t, resources.IsZero(queue.GetAllocatedResource()), "%s still allocated during rollback", path)
+					assert.Check(t, resources.IsZero(queue.GetPreemptingResource()), "%s still preempting during rollback", path)
+				}
+			}})
+			partition.removeAllocation(release)
+			assert.Assert(t, notified)
+			assert.Assert(t, app.GetAllocationAsk(allocKey) == victim && !victim.IsAllocated())
+			assert.Check(t, !victim.IsPreempted())
+			assert.Check(t, resources.Equals(victim.GetAllocatedResource(), updated))
+			assert.Check(t, node.GetAllocation(allocKey) == nil)
+			assert.Check(t, resources.IsZero(app.GetQueue().GetPreemptingResource()))
+
+			release.TerminationType = si.TerminationType_PREEMPTED_BY_SCHEDULER
+			partition.removeAllocation(release)
+			assert.Assert(t, app.GetAllocationAsk(allocKey) == nil)
+			assert.Equal(t, partition.GetTotalAllocationCount(), 0)
+			for _, path := range paths {
+				preempting := partition.GetQueue(path).GetPreemptingResource()
+				assert.Check(t, resources.IsZero(preempting), "%s still preempting %v", path, preempting)
+			}
+		})
+	}
+}
+
+type preemptionCallback struct {
+	mock.ResourceManagerCallback
+	beforeReturn func()
+}
+
+func (cb *preemptionCallback) PreemptionPredicates(args *si.PreemptionPredicatesArgs) *si.PreemptionPredicatesResponse {
+	cb.beforeReturn()
+	return cb.ResourceManagerCallback.PreemptionPredicates(args)
+}
+
+func TestPreemptionVictimChangedDuringPredicates(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason si.TerminationType
+		rebind bool
+	}{
+		{"rolled back", si.TerminationType_SCHEDULING_FAILED_ON_RM, false},
+		{"bound again", si.TerminationType_SCHEDULING_FAILED_ON_RM, true},
+		{"released", si.TerminationType_STOPPED_BY_RM, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupUGM()
+			pc, owner, requester, _, victim := setupPreemption(t)
+			defer pc.userGroupCache.Stop()
+			// Fill both nodes so the RM must evaluate the selected victim.
+			res := victim.GetAllocatedResource()
+			pc.GetNode(nodeID1).SetCapacity(res)
+			pc.GetNode(nodeID2).SetCapacity(res)
+			ask := newAllocationAskPreempt(allocKey3, appID2, 1, res)
+			assert.NilError(t, requester.AddAllocationAsk(ask))
+
+			// The RM may prepare the next binding before preemption starts.
+			key := victim.GetAllocationKey()
+			rebind := newAllocation(key, appID1, nodeID2, res)
+			var called bool
+			var updateErr error
+			beforeReturn := sync.OnceFunc(func() {
+				called = true
+				pc.removeAllocation(&si.AllocationRelease{
+					PartitionName: pc.Name, ApplicationID: appID1, AllocationKey: key, TerminationType: tc.reason,
+				})
+				if tc.rebind {
+					_, _, updateErr = pc.UpdateAllocation(rebind)
+				}
+			})
+			plugins.RegisterSchedulerPlugin(&preemptionCallback{beforeReturn: beforeReturn})
+			defer plugins.UnregisterSchedulerPlugins()
+			preemptor := objects.NewPreemptor(requester, resources.NewResource(), 0, ask, pc.GetNodeIterator(), true)
+			result, ok := preemptor.TryPreemption()
+			assert.Assert(t, called)
+			assert.NilError(t, updateErr)
+			assert.Equal(t, owner.IsAllocationAssignedToApp(victim), tc.rebind)
+			assert.Check(t, !ok && result == nil)
+			assert.Check(t, !ask.HasTriggeredPreemption())
+			assert.Check(t, !victim.IsPreempted())
+			assert.Check(t, resources.IsZero(owner.GetQueue().GetPreemptingResource()))
+			assert.Check(t, resources.IsZero(pc.root.GetPreemptingResource()))
+		})
+	}
 }
 
 // TestRemoveAllocationSchedulingFailedOnRMRollbackError verifies that when RollbackAllocation returns an

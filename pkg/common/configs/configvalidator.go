@@ -20,7 +20,6 @@ package configs
 
 import (
 	"fmt"
-	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -161,9 +160,9 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 	curUserLimits := make(map[string]*resources.Resource, len(parentUserLimits))
 	curGroupLimits := make(map[string]*resources.Resource, len(parentGroupLimits))
 
-	// Carry forward (populate) the parent limit settings to the next level
-	maps.Copy(curUserLimits, parentUserLimits)
-	maps.Copy(curGroupLimits, parentGroupLimits)
+	// Keep the local wildcard separate. An ancestor's wildcard may have
+	// been overridden by a named limit at that ancestor.
+	var userWildcard *resources.Resource
 
 	// compare user & group limit setting between the current queue and parent queue
 	for _, limit := range cur.Limits {
@@ -175,6 +174,9 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 		var existingMax *resources.Resource
 		var ok bool
 		for _, user := range limit.Users {
+			if user == common.Wildcard {
+				userWildcard = limitMaxResources
+			}
 			// Is user limit setting exists?
 			if existingMax, ok = parentUserLimits[user]; ok {
 				if !existingMax.FitInMaxUndef(limitMaxResources) {
@@ -209,7 +211,12 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 		}
 	}
 
-	// traverse child queues
+	if len(cur.Queues) == 0 {
+		return nil
+	}
+	inheritResourceLimits(curUserLimits, parentUserLimits, userWildcard)
+	// The group wildcard tracks unmatched users separately from named groups.
+	inheritResourceLimits(curGroupLimits, parentGroupLimits, nil)
 	for _, child := range cur.Queues {
 		err := checkLimitResource(child, curUserLimits, curGroupLimits)
 		if err != nil {
@@ -217,6 +224,20 @@ func checkLimitResource(cur QueueConfig, parentUserLimits, parentGroupLimits map
 		}
 	}
 	return nil
+}
+
+// Explicit entries at this queue take precedence over its wildcard. Apply
+// the wildcard to inherited names that have no local entry.
+func inheritResourceLimits(current, parent map[string]*resources.Resource, wildcard *resources.Resource) {
+	for name, inherited := range parent {
+		if _, ok := current[name]; ok {
+			continue
+		}
+		if wildcard != nil && len(wildcard.Resources) > 0 {
+			inherited = resources.ComponentWiseMin(inherited, wildcard)
+		}
+		current[name] = inherited
+	}
 }
 
 func checkQueueMaxApplications(cur QueueConfig) error {
@@ -239,10 +260,6 @@ func checkQueueMaxApplications(cur QueueConfig) error {
 func checkLimitMaxApplications(cur QueueConfig, parentUserLimits, parentGroupLimits map[string]uint64) error {
 	curUserLimits := make(map[string]uint64, len(parentUserLimits))
 	curGroupLimits := make(map[string]uint64, len(parentGroupLimits))
-
-	// Carry forward (populate) the parent limit settings to the next level
-	maps.Copy(curUserLimits, parentUserLimits)
-	maps.Copy(curGroupLimits, parentGroupLimits)
 
 	// compare user & group limit setting between the current queue and parent queue
 	for _, limit := range cur.Limits {
@@ -281,7 +298,11 @@ func checkLimitMaxApplications(cur QueueConfig, parentUserLimits, parentGroupLim
 			}
 		}
 	}
-	// traverse child queues
+	if len(cur.Queues) == 0 {
+		return nil
+	}
+	inheritApplicationLimits(curUserLimits, parentUserLimits, curUserLimits[common.Wildcard])
+	inheritApplicationLimits(curGroupLimits, parentGroupLimits, 0)
 	for _, child := range cur.Queues {
 		err := checkLimitMaxApplications(child, curUserLimits, curGroupLimits)
 		if err != nil {
@@ -289,6 +310,19 @@ func checkLimitMaxApplications(cur QueueConfig, parentUserLimits, parentGroupLim
 		}
 	}
 	return nil
+}
+
+// A zero application limit is unbounded.
+func inheritApplicationLimits(current, parent map[string]uint64, wildcard uint64) {
+	for name, inherited := range parent {
+		if _, ok := current[name]; ok {
+			continue
+		}
+		if wildcard != 0 && (inherited == 0 || wildcard < inherited) {
+			inherited = wildcard
+		}
+		current[name] = inherited
+	}
 }
 
 func checkResourceConfig(cur QueueConfig) (*resources.Resource, *resources.Resource, error) {
